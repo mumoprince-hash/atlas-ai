@@ -6,18 +6,27 @@ import { formatCurrency, getPnlColor, cn } from "../lib/utils";
 import { Briefcase, Wallet, TrendingUp, PieChart } from "lucide-react";
 import type { AccountSummary, PositionSummary } from "../types";
 
+type KrakenBalance = { asset: string; total: string; free: string; used: string };
+type KrakenBalancesResponse = { provider: string; timestamp: number; balances: KrakenBalance[]; count: number };
+
 export function PortfolioPage() {
   const [accounts, setAccounts] = useState<AccountSummary[]>([]);
   const [positions, setPositions] = useState<PositionSummary[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const [kraken, setKraken] = useState<KrakenBalancesResponse | null>(null);
+  const [krakenError, setKrakenError] = useState<string | null>(null);
 
   useEffect(() => {
     (async () => {
       setLoading(true);
       try {
-        const accs = await api.listAccounts();
+        const [accs, krakenRes] = await Promise.all([
+          api.listAccounts(),
+          api.getKrakenBalances().catch((e: any) => { setKrakenError(e?.message || "Kraken unavailable"); return null; }),
+        ]);
         setAccounts(accs);
+        if (krakenRes) setKraken(krakenRes);
         const primary = accs.find((a) => a.status === "ACTIVE") ?? accs[0];
         if (primary) {
           const pos = await api.listPositions(primary.account_id).catch(() => [] as PositionSummary[]);
@@ -121,6 +130,46 @@ export function PortfolioPage() {
             )}
         </Panel>
       </div>
+
+      <Panel>
+        <PanelHeader>
+          <div>
+            <h3 className="text-base font-semibold text-foreground">Kraken Account (Live)</h3>
+            <p className="mt-1 text-sm text-muted-foreground">Real read-only balances from your connected Kraken account.</p>
+          </div>
+        </PanelHeader>
+        {loading ? (
+          <div className="space-y-3">{[...Array(3)].map((_, i) => <Skeleton key={i} className="h-10 w-full" />)}</div>
+        ) : krakenError && !kraken ? (
+          <EmptyState title="Kraken data unavailable" description={krakenError} />
+        ) : !kraken || kraken.balances.length === 0 ? (
+          <EmptyState title="No Kraken balances found" description="Your Kraken account returned no balances (or balances are zero)." />
+        ) : (
+          <div className="overflow-x-auto">
+            <table className="w-full">
+              <thead>
+                <tr>
+                  <th className="px-4 py-3 text-left">Asset</th>
+                  <th className="px-4 py-3 text-right">Total</th>
+                  <th className="px-4 py-3 text-right">Free</th>
+                  <th className="px-4 py-3 text-right">Used</th>
+                </tr>
+              </thead>
+              <tbody>
+                {kraken.balances.map((b) => (
+                  <tr key={b.asset} className="border-b border-white/[0.05] hover:bg-white/[0.02]">
+                    <td className="px-4 py-3.5 font-medium text-foreground">{b.asset}</td>
+                    <td className="px-4 py-3.5 text-right mono text-foreground">{Number(b.total).toLocaleString(undefined, { maximumFractionDigits: 8 })}</td>
+                    <td className="px-4 py-3.5 text-right mono text-slate-300">{Number(b.free).toLocaleString(undefined, { maximumFractionDigits: 8 })}</td>
+                    <td className="px-4 py-3.5 text-right mono text-slate-300">{Number(b.used).toLocaleString(undefined, { maximumFractionDigits: 8 })}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+            <div className="mt-3 text-xs text-muted-foreground">Source: {kraken.provider} • Real-time API data</div>
+          </div>
+        )}
+      </Panel>
     </div>
   );
 }

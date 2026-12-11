@@ -196,4 +196,12 @@ export const api = {
       `/data-quality-summary?${params.toString()}`
     );
   },
+
+  getKrakenBalances: () =>
+    apiRequest<{
+      provider: string;
+      timestamp: number;
+      balances: { asset: string; total: string; free: string; used: string }[];
+      count: number;
+    }>("/market/kraken/balances"),
 };

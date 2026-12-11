@@ -292,8 +292,8 @@ function ChartPanel({ candles }: { candles: MarketCandle[] }) {
   const yScale = (price: number) => height - padding - ((price - minPrice) / priceRange) * chartHeight;
 
   return (
-    <div className="mt-4">
-      <svg width={width} height={height} className="w-full h-full">
+    <div className="mt-4 w-full overflow-hidden">
+      <svg viewBox={`0 0 ${width} ${height}`} className="w-full h-auto" preserveAspectRatio="xMidYMid meet">
         <defs>
           <linearGradient id="grad-up" x1="0" y1="0" x2="0" y2="1">
             <stop offset="0%" stopColor="#10b981" stopOpacity="0.6" />

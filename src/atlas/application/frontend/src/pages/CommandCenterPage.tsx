@@ -12,7 +12,7 @@ import {
 import {
   ResponsiveContainer, BarChart, Bar, XAxis, YAxis, Tooltip, CartesianGrid, Cell,
 } from "recharts";
-import type { AccountSummary, PositionSummary, RiskReportResponse, EvidenceListItem } from "../types";
+import type { AccountSummary, PositionSummary, RiskReportResponse, EvidenceListItem, MarketOverview as MarketOverviewType } from "../types";
 
 export function CommandCenterPage() {
   const { connection, health, isLoading, refreshHealth, apiReachable, error } = useAppState();
@@ -22,9 +22,28 @@ export function CommandCenterPage() {
   const [executions, setExecutions] = useState<any[]>([]);
   const [riskReport, setRiskReport] = useState<RiskReportResponse | null>(null);
   const [evidence, setEvidence] = useState<EvidenceListItem[]>([]);
+  const [marketTickers, setMarketTickers] = useState<MarketOverviewType[]>([]);
   const [loadingData, setLoadingData] = useState(true);
 
-  useEffect(() => { void loadData(); }, []);
+  useEffect(() => { void loadData(); void loadMarketTickers(); }, []);
+
+  async function loadMarketTickers() {
+    try {
+      const inst = await api.listInstruments();
+      const wanted = ["BTC/USD", "ETH/USD", "SOL/USD", "XRP/USD"];
+      const picks = wanted
+        .map((s) => inst.instruments.find((i) => i.symbol === s))
+        .filter(Boolean)
+        .slice(0, 4) as { canonical_id: string; symbol: string }[];
+      const fallback = picks.length > 0 ? picks : inst.instruments.slice(0, 4);
+      const overviews = await Promise.all(
+        fallback.map((i) => api.getMarketOverview(i.canonical_id).then((r) => r.overview).catch(() => null))
+      );
+      setMarketTickers(overviews.filter(Boolean) as MarketOverviewType[]);
+    } catch {
+      setMarketTickers([]);
+    }
+  }
 
   async function loadData() {
     setLoadingData(true);
@@ -126,6 +145,33 @@ export function CommandCenterPage() {
       )}
       {health && hasDegraded && (
         <Alert variant="destructive" title="System degraded" description="One or more backend services reported a non-healthy status. Review Infrastructure for details." />
+      )}
+
+      {marketTickers.length > 0 && (
+        <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
+          {marketTickers.map((t) => {
+            const change = Number(t.change_24h_pct ?? 0);
+            const positive = change >= 0;
+            return (
+              <button
+                key={t.instrument_id}
+                onClick={() => navigate("/market")}
+                className="rounded-xl border border-white/[0.06] bg-white/[0.02] p-4 text-left transition hover:bg-white/[0.04]"
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-xs font-semibold tracking-wide text-muted-foreground">{t.symbol}</span>
+                  <span className={cn("text-[11px] font-medium", positive ? "text-emerald-300" : "text-red-300")}>
+                    {positive ? "+" : ""}{change.toFixed(2)}%
+                  </span>
+                </div>
+                <div className="mt-2 text-lg font-semibold mono text-foreground">
+                  ${Number(t.last_price).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                </div>
+                <div className="mt-1 text-[11px] text-muted-foreground">Live • Coinbase</div>
+              </button>
+            );
+          })}
+        </div>
       )}
 
       <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-6">

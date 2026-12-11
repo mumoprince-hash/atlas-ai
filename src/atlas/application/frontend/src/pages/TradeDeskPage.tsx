@@ -18,6 +18,26 @@ export function TradeDeskPage() {
   const [submitting, setSubmitting] = useState(false);
   const [result, setResult] = useState<any>(null);
   const [error, setError] = useState("");
+  const [priceLoading, setPriceLoading] = useState(false);
+
+  const fetchLivePrice = async () => {
+    if (!symbol.trim()) return;
+    setPriceLoading(true);
+    try {
+      const inst = await api.listInstruments();
+      const match = inst.instruments.find(
+        (i) => i.symbol.toLowerCase() === symbol.trim().toLowerCase() || i.canonical_id.toLowerCase() === symbol.trim().toLowerCase()
+      );
+      if (!match) throw new Error("Symbol not found in market instruments");
+      const ov = await api.getMarketOverview(match.canonical_id);
+      setReferencePrice(String(ov.overview.last_price));
+      if (!accountId) setAccountId("default");
+    } catch (e: any) {
+      setError(e?.message || "Could not fetch live price");
+    } finally {
+      setPriceLoading(false);
+    }
+  };
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -71,7 +91,15 @@ export function TradeDeskPage() {
                 </select>
               </div>
               <div><Label>Quantity</Label><Input type="number" placeholder="100" value={quantity} onChange={(e) => setQuantity(e.target.value)} /></div>
-              <div><Label>Reference Price</Label><Input type="number" step="any" placeholder="100.00" value={referencePrice} onChange={(e) => setReferencePrice(e.target.value)} /></div>
+              <div>
+                <div className="flex items-center justify-between gap-2">
+                  <Label>Reference Price</Label>
+                  <button type="button" onClick={() => void fetchLivePrice()} className="text-[11px] text-electric-blue hover:underline disabled:opacity-50" disabled={priceLoading || !symbol.trim()}>
+                    {priceLoading ? "Fetching..." : "Use live price"}
+                  </button>
+                </div>
+                <Input type="number" step="any" placeholder="Live market price" value={referencePrice} onChange={(e) => setReferencePrice(e.target.value)} />
+              </div>
             </div>
             <div className="grid grid-cols-1 gap-4 md:grid-cols-3">
               <div><Label>Stop Loss</Label><Input type="number" step="any" placeholder="99.00" value={stopLossPrice} onChange={(e) => setStopLossPrice(e.target.value)} /></div>
