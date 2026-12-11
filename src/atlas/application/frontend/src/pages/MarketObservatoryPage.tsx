@@ -1,8 +1,10 @@
-// ATLAS Application - Market Observatory Page (M4.6)
+// ATLAS Application - Market Observatory Page (M4.6+)
 // Real market data from Coinbase public provider via backend API
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { createChart, CandlestickSeries, HistogramSeries, ColorType, CrosshairMode } from "lightweight-charts";
+import type { IChartApi, ISeriesApi, UTCTimestamp } from "lightweight-charts";
 import { PageHeader, Panel, PanelHeader, Badge } from "../components/ui";
-import { Search, CandlestickChart as CandleIcon, Activity, Shield, Clock } from "lucide-react";
+import { Search, CandlestickChart as CandleIcon, Clock, Shield, TrendingUp, TrendingDown, Minus } from "lucide-react";
 import { api } from "../services/api";
 import { wsService } from "../services/websocket";
 import type { InstrumentSummary, MarketCandle, MarketDataQuality } from "../types";
@@ -11,6 +13,19 @@ import { WatchlistPanel, DataQualityPanel } from "../components/market/Watchlist
 
 const SUPPORTED_TIMEFRAMES = ["1m", "5m", "15m", "1h", "6h", "1d"] as const;
 
+type Prediction = {
+  prediction_id: string;
+  instrument: string;
+  direction: number | null;
+  predicted_confidence: number | null;
+  predicted_probability: number | null;
+  decision_timestamp: string;
+  horizon_bars: number;
+  model_family: string;
+  model_id: string;
+  status: string;
+};
+
 export function MarketObservatoryPage() {
   const [instruments, setInstruments] = useState<InstrumentSummary[]>([]);
   const [selectedInstrument, setSelectedInstrument] = useState<string | null>(null);
@@ -18,13 +33,11 @@ export function MarketObservatoryPage() {
   const [candles, setCandles] = useState<MarketCandle[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
-  const [ticker, setTicker] = useState<Record<string, any>>({});
+  const [, setTicker] = useState<Record<string, any>>({});
   const [wsConnected, setWsConnected] = useState(false);
   const [lastUpdate, setLastUpdate] = useState<string | null>(null);
   const [, setQuality] = useState<MarketDataQuality | null>(null);
-
-  const tickerRef = useRef(ticker);
-  tickerRef.current = ticker;
+  const [predictions, setPredictions] = useState<Prediction[]>([]);
 
   // Load instruments on mount
   useEffect(() => {
@@ -35,9 +48,7 @@ export function MarketObservatoryPage() {
         setInstruments(res.instruments);
         const btc = res.instruments.find((i) => i.symbol === "BTC/USD");
         const first = btc || res.instruments[0];
-        if (first) {
-          setSelectedInstrument(first.canonical_id);
-        }
+        if (first) setSelectedInstrument(first.canonical_id);
       } catch (err) {
         setError(err instanceof Error ? err.message : "Failed to load instruments");
       } finally {
@@ -46,22 +57,29 @@ export function MarketObservatoryPage() {
     })();
   }, []);
 
+  // Load real predictions (ledger-backed) for signal context
+  useEffect(() => {
+    (async () => {
+      try {
+        const res = await api.getPredictions(100);
+        setPredictions((res.predictions || []) as Prediction[]);
+      } catch {
+        // No fake fallback
+      }
+    })();
+  }, [selectedInstrument]);
+
   // Connect to market WebSocket on mount
   useEffect(() => {
     wsService.connectMarket();
     setWsConnected(wsService.isMarketConnected());
-
-    const unsubscribe = wsService.onMarketConnectionChange((connected) => {
-      setWsConnected(connected);
-    });
-
+    const unsubscribe = wsService.onMarketConnectionChange((connected) => setWsConnected(connected));
     const unsubscribeMessages = wsService.onMarketMessage((data: any) => {
       if (data.type === "ticker" && data.instrument_id) {
         setTicker((prev) => ({ ...prev, [data.instrument_id]: data.data }));
         setLastUpdate(new Date().toISOString());
       }
     });
-
     return () => {
       unsubscribe();
       unsubscribeMessages();
@@ -70,7 +88,7 @@ export function MarketObservatoryPage() {
 
   // Subscribe to selected instrument on market WS
   useEffect(() => {
-    if (wsService.isMarketConnected() && selectedInstrument) {
+    if (wsConnected && selectedInstrument) {
       wsService.subscribeMarket(selectedInstrument, "ticker");
     }
   }, [selectedInstrument, wsConnected]);
@@ -82,8 +100,9 @@ export function MarketObservatoryPage() {
       setLoading(true);
       const now = new Date();
       const start = new Date(now.getTime() - 7 * 24 * 60 * 60 * 1000).toISOString();
-      const res = await api.getMarketCandles(selectedInstrument, timeframe, start, now.toISOString(), 200);
+      const res = await api.getMarketCandles(selectedInstrument, timeframe, start, now.toISOString(), 300);
       setCandles(res.candles);
+      setError(null);
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to load candles");
     } finally {
@@ -91,9 +110,7 @@ export function MarketObservatoryPage() {
     }
   }, [selectedInstrument, timeframe]);
 
-  useEffect(() => {
-    void fetchCandles();
-  }, [fetchCandles]);
+  useEffect(() => { void fetchCandles(); }, [fetchCandles]);
 
   // Fetch data quality for selected instrument
   const fetchQuality = useCallback(async () => {
@@ -106,9 +123,7 @@ export function MarketObservatoryPage() {
     }
   }, [selectedInstrument, timeframe]);
 
-  useEffect(() => {
-    void fetchQuality();
-  }, [fetchQuality]);
+  useEffect(() => { void fetchQuality(); }, [fetchQuality]);
 
   const handleInstrumentSelect = (e: React.ChangeEvent<HTMLSelectElement>) => {
     const id = e.target.value;
@@ -118,10 +133,19 @@ export function MarketObservatoryPage() {
     }
   };
 
+  const selectedInst = instruments.find((i) => i.canonical_id === selectedInstrument);
+
+  const latestPredictionForInstrument = useMemo(() => {
+    if (!selectedInst) return null;
+    // Match by symbol or instrument id; predictions are real ledger records
+    const sym = selectedInst.symbol.toUpperCase();
+    return predictions.find((p) => p.instrument.toUpperCase() === sym || p.instrument.toUpperCase() === selectedInst.canonical_id.toUpperCase()) || null;
+  }, [predictions, selectedInst]);
+
   if (loading && !instruments.length) {
     return (
       <div className="space-y-6">
-        <PageHeader eyebrow="Markets" title="Market Observatory" description="Real-time market intelligence from Coinbase public data." />
+        <PageHeader eyebrow="Markets" title="Market Observatory" description="Real-time market intelligence and pre-trade analysis workspace." />
         <div className="flex h-[400px] items-center justify-center rounded-xl border border-dashed border-white/[0.08] bg-white/[0.01]">
           <div className="h-6 w-6 rounded-full bg-white/[0.03] animate-pulse" />
         </div>
@@ -132,11 +156,9 @@ export function MarketObservatoryPage() {
   if (error && !instruments.length) {
     return (
       <div className="space-y-6">
-        <PageHeader eyebrow="Markets" title="Market Observatory" description="Real-time market intelligence from Coinbase public data." />
+        <PageHeader eyebrow="Markets" title="Market Observatory" description="Real-time market intelligence and pre-trade analysis workspace." />
         <Panel className="p-6">
-          <PanelHeader>
-            <h3 className="text-base font-semibold text-foreground">Error</h3>
-          </PanelHeader>
+          <PanelHeader><h3 className="text-base font-semibold text-foreground">Error</h3></PanelHeader>
           <div className="flex items-start gap-3 p-3 rounded-xl border border-red-500/20 bg-red-500/[0.04]">
             <Shield size={14} className="mt-0.5 text-red-300 shrink-0" />
             <div className="text-sm text-red-200">{error}</div>
@@ -146,21 +168,17 @@ export function MarketObservatoryPage() {
     );
   }
 
-  const selectedInst = instruments.find((i) => i.canonical_id === selectedInstrument);
-
   return (
     <div className="space-y-6">
       <PageHeader
         eyebrow="Markets"
         title="Market Observatory"
-        description="Real-time market data from Coinbase public REST and WebSocket."
+        description="Interactive trading workspace. Real market data (no simulated prices). Use charts + real predictions before any trade decision."
         actions={
           <div className="flex items-center gap-2">
             <span className={cn(
               "inline-flex items-center gap-2 rounded-full border px-3 py-1.5 text-xs font-medium",
-              wsConnected
-                ? "border-emerald-500/20 bg-emerald-500/[0.06] text-emerald-300"
-                : "border-red-500/20 bg-red-500/[0.06] text-red-300"
+              wsConnected ? "border-emerald-500/20 bg-emerald-500/[0.06] text-emerald-300" : "border-red-500/20 bg-red-500/[0.06] text-red-300"
             )}>
               <span className={cn("h-1.5 w-1.5 rounded-full", wsConnected ? "bg-emerald-400" : "bg-red-400")} />
               {wsConnected ? "WS Live" : "WS Offline"}
@@ -182,6 +200,7 @@ export function MarketObservatoryPage() {
               <div className="flex items-center gap-2">
                 <CandleIcon size={16} className="text-electric-blue" />
                 <h3 className="text-base font-semibold text-foreground">Price Chart</h3>
+                <span className="text-xs text-muted-foreground">(interactive: drag to pan, scroll to zoom, crosshair to inspect candles)</span>
               </div>
               <div className="flex items-center gap-2">
                 <select
@@ -189,30 +208,27 @@ export function MarketObservatoryPage() {
                   onChange={(e) => setTimeframe(e.target.value)}
                   className="flex h-9 w-32 rounded-xl border border-white/[0.08] bg-[#0f1623] px-2 py-1.5 text-xs text-foreground outline-none transition focus:border-electric-blue/40"
                 >
-                  {SUPPORTED_TIMEFRAMES.map((tf) => (
-                    <option key={tf} value={tf}>{tf}</option>
-                  ))}
+                  {SUPPORTED_TIMEFRAMES.map((tf) => (<option key={tf} value={tf}>{tf}</option>))}
                 </select>
-                <Badge variant={selectedInst?.status === "ACTIVE" ? "success" : "default"}>
-                  {selectedInst?.status || "unknown"}
-                </Badge>
+                <Badge variant={selectedInst?.status === "ACTIVE" ? "success" : "default"}>{selectedInst?.status || "unknown"}</Badge>
               </div>
             </div>
             <p className="mt-1 text-sm text-muted-foreground">
-              {selectedInst?.symbol || "Select instrument"} • {selectedInst?.provider_ids?.coinbase || "—"}
+              {selectedInst?.symbol || "Select instrument"} · {selectedInst?.exchange || "—"} · real OHLCV candles
             </p>
           </PanelHeader>
 
           {selectedInstrument ? (
             <div className="p-6">
               <MarketOverview instrumentId={selectedInstrument} />
-              <ChartPanel candles={candles} />
+              <InteractiveCandleChart candles={candles} symbol={selectedInst?.symbol || ""} />
+              {error && <div className="mt-3 text-xs text-red-300">{error}</div>}
             </div>
           ) : (
             <div className="p-6 flex h-[500px] items-center justify-center rounded-xl border border-dashed border-white/[0.08] bg-white/[0.01]">
               <div className="flex flex-col items-center gap-3">
                 <CandleIcon size={32} className="text-muted-foreground/40" />
-                <p className="text-sm text-muted-foreground">Select an instrument from the list to view its chart.</p>
+                <p className="text-sm text-muted-foreground">Select an instrument to view its chart.</p>
               </div>
             </div>
           )}
@@ -220,6 +236,8 @@ export function MarketObservatoryPage() {
 
         <Panel className="lg:col-span-4 p-0">
           <div className="space-y-6 p-6">
+            <SignalPanel prediction={latestPredictionForInstrument} symbol={selectedInst?.symbol || null} />
+
             <div className="space-y-4">
               <div className="flex items-center justify-between">
                 <h3 className="text-sm font-semibold uppercase tracking-[0.14em] text-muted-foreground">Instrument Discovery</h3>
@@ -265,73 +283,182 @@ function cn(...classes: (string | boolean | undefined | null)[]): string {
   return classes.filter(Boolean).join(" ");
 }
 
-function ChartPanel({ candles }: { candles: MarketCandle[] }) {
+function SignalPanel({ prediction, symbol }: { prediction: Prediction | null; symbol: string | null }) {
+  const direction = prediction?.direction;
+  const label = direction === 1 ? "BUY / BULLISH" : direction === -1 ? "SELL / BEARISH" : direction === 0 ? "WAIT / NEUTRAL" : "NO SIGNAL";
+  const color = direction === 1 ? "text-emerald-300" : direction === -1 ? "text-red-300" : "text-slate-200";
+  const Icon = direction === 1 ? TrendingUp : direction === -1 ? TrendingDown : Minus;
+  const conf = prediction?.predicted_confidence ?? prediction?.predicted_probability;
+
+  return (
+    <div className="space-y-3 rounded-xl border border-white/[0.08] bg-white/[0.02] p-4">
+      <div className="flex items-center justify-between">
+        <h3 className="text-sm font-semibold uppercase tracking-[0.14em] text-muted-foreground">Pre-Trade Signal (Real)</h3>
+        <Badge variant={direction === 1 ? "success" : direction === -1 ? "danger" : "outline"}>{prediction ? "Ledger-backed" : "No data"}</Badge>
+      </div>
+      <div className="flex items-center gap-2">
+        <Icon size={18} className={color} />
+        <div className={`text-lg font-semibold ${color}`}>{label}</div>
+      </div>
+      <div className="text-xs text-muted-foreground">{symbol ? `Instrument: ${symbol}` : "Select an instrument"}</div>
+      {prediction ? (
+        <div className="space-y-1 text-xs text-slate-300">
+          <div>Confidence: <span className="mono">{conf != null ? `${(conf * 100).toFixed(1)}%` : "—"}</span> <span className="text-muted-foreground">(model output, not a guarantee)</span></div>
+          <div>Horizon: <span className="mono">{prediction.horizon_bars}</span> bar(s)</div>
+          <div>Model: <span className="text-muted-foreground">{prediction.model_family} / {prediction.model_id}</span></div>
+          <div>Time: <span className="text-muted-foreground">{new Date(prediction.decision_timestamp).toLocaleString()}</span></div>
+          <div>Status: <span className="text-muted-foreground">{prediction.status}</span></div>
+        </div>
+      ) : (
+        <div className="text-xs text-muted-foreground">
+          No real prediction recorded for this instrument yet. Use AI Intelligence → “Run analysis cycle” to generate a real prediction. (No simulated signals.)
+        </div>
+      )}
+      <div className="rounded-lg border border-amber-500/20 bg-amber-500/[0.05] px-2 py-1.5 text-[11px] text-amber-200/90">
+        Decision support only. Not financial advice. Verify entry/risk before any trade.
+      </div>
+    </div>
+  );
+}
+
+function InteractiveCandleChart({ candles, symbol }: { candles: MarketCandle[]; symbol: string }) {
+  const containerRef = useRef<HTMLDivElement | null>(null);
+  const chartRef = useRef<IChartApi | null>(null);
+  const candleSeriesRef = useRef<ISeriesApi<"Candlestick"> | null>(null);
+  const volumeSeriesRef = useRef<ISeriesApi<"Histogram"> | null>(null);
+  const [legend, setLegend] = useState<{ time?: string; open?: number; high?: number; low?: number; close?: number; volume?: number } | null>(null);
+
+  useEffect(() => {
+    if (!containerRef.current) return;
+    const el = containerRef.current;
+    const chart = createChart(el, {
+      autoSize: true,
+      height: 420,
+      layout: {
+        background: { type: ColorType.Solid, color: "transparent" },
+        textColor: "#94a3b8",
+      },
+      grid: {
+        vertLines: { color: "rgba(255,255,255,0.04)" },
+        horzLines: { color: "rgba(255,255,255,0.04)" },
+      },
+      rightPriceScale: { borderColor: "rgba(255,255,255,0.08)" },
+      timeScale: { borderColor: "rgba(255,255,255,0.08)", timeVisible: true, secondsVisible: false },
+      crosshair: { mode: CrosshairMode.Normal },
+      handleScroll: { mouseWheel: true, pressedMouseMove: true },
+      handleScale: { mouseWheel: true, pinch: true, axisPressedMouseMove: true },
+    });
+
+    const candleSeries = chart.addSeries(CandlestickSeries, {
+      upColor: "#10b981",
+      downColor: "#ef4444",
+      borderUpColor: "#10b981",
+      borderDownColor: "#ef4444",
+      wickUpColor: "#10b981",
+      wickDownColor: "#ef4444",
+    });
+    const volumeSeries = chart.addSeries(HistogramSeries, {
+      priceFormat: { type: "volume" },
+      priceScaleId: "",
+    });
+    volumeSeries.priceScale().applyOptions({ scaleMargins: { top: 0.8, bottom: 0 } });
+
+    chart.subscribeCrosshairMove((param) => {
+      if (!param.time || !param.seriesData) {
+        setLegend(null);
+        return;
+      }
+      const c = param.seriesData.get(candleSeries) as any;
+      const v = param.seriesData.get(volumeSeries) as any;
+      if (!c) { setLegend(null); return; }
+      const t = param.time as any;
+      const timeLabel = typeof t === "string" ? t : new Date((t as number) * 1000).toLocaleString();
+      setLegend({ time: timeLabel, open: c.open, high: c.high, low: c.low, close: c.close, volume: v?.value });
+    });
+
+    chartRef.current = chart;
+    candleSeriesRef.current = candleSeries;
+    volumeSeriesRef.current = volumeSeries;
+
+    const ro = new ResizeObserver(() => {
+      chart.applyOptions({ width: el.clientWidth });
+    });
+    ro.observe(el);
+
+    return () => {
+      ro.disconnect();
+      chart.remove();
+      chartRef.current = null;
+      candleSeriesRef.current = null;
+      volumeSeriesRef.current = null;
+    };
+  }, []);
+
+  useEffect(() => {
+    const candleSeries = candleSeriesRef.current;
+    const volumeSeries = volumeSeriesRef.current;
+    const chart = chartRef.current;
+    if (!candleSeries || !volumeSeries || !chart) return;
+
+    const sorted = [...candles].sort((a, b) => new Date(a.open_time).getTime() - new Date(b.open_time).getTime());
+    const seen = new Set<number>();
+    const candleData: any[] = [];
+    const volumeData: any[] = [];
+    for (const c of sorted) {
+      const t = Math.floor(new Date(c.open_time).getTime() / 1000) as UTCTimestamp;
+      if (seen.has(t as number)) continue;
+      seen.add(t as number);
+      const open = parseFloat(c.open);
+      const high = parseFloat(c.high);
+      const low = parseFloat(c.low);
+      const close = parseFloat(c.close);
+      const volume = parseFloat(c.volume);
+      if ([open, high, low, close, volume].some((n) => Number.isNaN(n))) continue;
+      candleData.push({ time: t, open, high, low, close });
+      volumeData.push({ time: t, value: volume, color: close >= open ? "rgba(16,185,129,0.35)" : "rgba(239,68,68,0.35)" });
+    }
+    candleSeries.setData(candleData);
+    volumeSeries.setData(volumeData);
+    chart.timeScale().fitContent();
+  }, [candles]);
+
   if (!candles || candles.length === 0) {
     return (
-      <div className="mt-4 flex h-[240px] items-center justify-center rounded-xl border border-dashed border-white/[0.08] bg-white/[0.01]">
-        <div className="flex flex-col items-center gap-3">
-          <Activity size={22} className="text-muted-foreground/40" />
-          <p className="text-sm text-muted-foreground">No chart data available for this instrument and timeframe.</p>
-        </div>
+      <div className="mt-4 flex h-[420px] items-center justify-center rounded-xl border border-dashed border-white/[0.08] bg-white/[0.01]">
+        <p className="text-sm text-muted-foreground">No chart data available for this instrument/timeframe.</p>
       </div>
     );
   }
 
-  const prices = candles.flatMap((c) => [parseFloat(c.high), parseFloat(c.low)]);
-  const maxPrice = Math.max(...prices);
-  const minPrice = Math.min(...prices);
-  const priceRange = maxPrice - minPrice || 1;
-
-  const width = 600;
-  const height = 240;
-  const padding = 35;
-  const chartWidth = width - padding * 2;
-  const chartHeight = height - padding * 2;
-
-  const xScale = (i: number) => padding + (i / Math.max(candles.length - 1, 1)) * chartWidth;
-  const yScale = (price: number) => height - padding - ((price - minPrice) / priceRange) * chartHeight;
-
+  const last = candles[candles.length - 1];
   return (
-    <div className="mt-4 w-full overflow-hidden">
-      <svg viewBox={`0 0 ${width} ${height}`} className="w-full h-auto" preserveAspectRatio="xMidYMid meet">
-        <defs>
-          <linearGradient id="grad-up" x1="0" y1="0" x2="0" y2="1">
-            <stop offset="0%" stopColor="#10b981" stopOpacity="0.6" />
-            <stop offset="100%" stopColor="#10b981" stopOpacity="0.2" />
-          </linearGradient>
-          <linearGradient id="grad-down" x1="0" y1="0" x2="0" y2="1">
-            <stop offset="0%" stopColor="#ef4444" stopOpacity="0.6" />
-            <stop offset="100%" stopColor="#ef4444" stopOpacity="0.2" />
-          </linearGradient>
-        </defs>
-
-        <text x={10} y={yScale(maxPrice)} fill="#94a3b8" fontSize={10}>{maxPrice.toFixed(2)}</text>
-        <text x={10} y={yScale((maxPrice + minPrice) / 2)} fill="#94a3b8" fontSize={10}>{((maxPrice + minPrice) / 2).toFixed(2)}</text>
-        <text x={10} y={yScale(minPrice)} fill="#94a3b8" fontSize={10}>{minPrice.toFixed(2)}</text>
-
-        {candles.map((c, i) => {
-          const open = parseFloat(c.open);
-          const high = parseFloat(c.high);
-          const low = parseFloat(c.low);
-          const close = parseFloat(c.close);
-          const isUp = close >= open;
-          const x = xScale(i);
-          const w = Math.max(6, (chartWidth / candles.length) * 0.6);
-          const bodyTop = yScale(Math.max(open, close));
-          const bodyBottom = yScale(Math.min(open, close));
-          const bodyHeight = Math.max(1, bodyBottom - bodyTop);
-
-          return (
-            <g key={`candle-${i}`}>
-              <line x1={x} y1={yScale(high)} x2={x} y2={yScale(low)} stroke={isUp ? "#10b981" : "#ef4444"} strokeWidth={1} />
-              <rect x={x - w / 2} y={bodyTop} width={w} height={bodyHeight} fill={isUp ? "url(#grad-up)" : "url(#grad-down)"} stroke={isUp ? "#10b981" : "#ef4444"} strokeWidth={1} />
-            </g>
-          );
-        })}
-      </svg>
+    <div className="mt-4">
+      <div className="mb-2 flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-slate-300">
+        <span className="font-medium text-foreground">{symbol}</span>
+        {legend ? (
+          <>
+            <span className="text-muted-foreground">{legend.time}</span>
+            <span>O <span className="mono">{legend.open?.toFixed(4)}</span></span>
+            <span>H <span className="mono">{legend.high?.toFixed(4)}</span></span>
+            <span>L <span className="mono">{legend.low?.toFixed(4)}</span></span>
+            <span>C <span className="mono">{legend.close?.toFixed(4)}</span></span>
+            <span>V <span className="mono">{legend.volume?.toFixed(2)}</span></span>
+          </>
+        ) : last ? (
+          <>
+            <span className="text-muted-foreground">Latest candle</span>
+            <span>O <span className="mono">{parseFloat(last.open).toFixed(4)}</span></span>
+            <span>H <span className="mono">{parseFloat(last.high).toFixed(4)}</span></span>
+            <span>L <span className="mono">{parseFloat(last.low).toFixed(4)}</span></span>
+            <span>C <span className="mono">{parseFloat(last.close).toFixed(4)}</span></span>
+            <span>V <span className="mono">{parseFloat(last.volume).toFixed(2)}</span></span>
+          </>
+        ) : null}
+      </div>
+      <div ref={containerRef} className="w-full rounded-xl border border-white/[0.06] bg-[#0b1220]" style={{ height: 420 }} />
       <div className="mt-2 flex justify-between text-[10px] text-muted-foreground">
-        <span>{new Date(candles[0].open_time).toLocaleDateString()}</span>
-        <span>{new Date(candles[candles.length - 1].open_time).toLocaleDateString()}</span>
+        <span>{new Date(candles[0].open_time).toLocaleString()}</span>
+        <span>{new Date(candles[candles.length - 1].open_time).toLocaleString()}</span>
       </div>
     </div>
   );
