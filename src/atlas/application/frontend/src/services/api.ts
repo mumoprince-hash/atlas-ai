@@ -1,0 +1,200 @@
+// ATLAS Application API Service Layer
+// Communicates with the FastAPI backend at http://127.0.0.1:8000
+
+import { supabase } from "../lib/supabase";
+import type {
+  HealthResponse,
+  SessionResponse,
+  CycleResponse,
+  AccountSummary,
+  PositionSummary,
+  RiskReportResponse,
+  ExecutionResponse,
+  OrderProposalRequest,
+  EvidenceListItem,
+  EvidenceVerifyResponse,
+  UnifiedSnapshot,
+  InstrumentSummary,
+  InstrumentsResponse,
+  MarketCandlesResponse,
+  MarketOverviewResponse,
+  MarketWatchlistItem,
+  MarketWatchlistResponse,
+  MarketDataQuality,
+} from "../types";
+
+function defaultApiBase(): string {
+  if (import.meta.env.VITE_API_BASE) return import.meta.env.VITE_API_BASE as string;
+  if (typeof window !== "undefined" && window.location?.port === "5173") {
+    return "http://127.0.0.1:8000";
+  }
+  if (typeof window !== "undefined" && window.location?.origin) {
+    return window.location.origin;
+  }
+  return "http://127.0.0.1:8000";
+}
+
+const API_BASE = defaultApiBase();
+
+async function getAuthHeaders(): Promise<Record<string, string>> {
+  try {
+    const { data } = await supabase.auth.getSession();
+    const token = data.session?.access_token;
+    if (token) {
+      return { Authorization: `Bearer ${token}` };
+    }
+  } catch {
+    // If auth isn't configured or session lookup fails, fall back to unauthenticated requests.
+  }
+  return {};
+}
+
+async function apiRequest<T>(
+  path: string,
+  options: RequestInit = {}
+): Promise<T> {
+  const url = `${API_BASE}${path}`;
+  const authHeaders = await getAuthHeaders();
+  const response = await fetch(url, {
+    headers: {
+      "Content-Type": "application/json",
+      ...authHeaders,
+      ...options.headers,
+    },
+    ...options,
+  });
+
+  if (!response.ok) {
+    const errorText = await response.text().catch(() => "");
+    throw new Error(
+      `API error ${response.status}: ${errorText || response.statusText}`
+    );
+  }
+
+  if (response.status === 204) {
+    return undefined as T;
+  }
+
+  return response.json();
+}
+
+export const api = {
+  // Health
+  getHealth: () => apiRequest<HealthResponse>("/health"),
+  getDbHealth: (dbName: string) =>
+    apiRequest<Record<string, unknown>>(`/health/db/${dbName}`),
+
+  // Sessions
+  startSession: (data: {
+    account_id: string;
+    symbols: string[];
+    timeframe?: string;
+    bars?: number;
+    max_cycles?: number;
+    risk_per_trade_pct?: number;
+    max_daily_loss_pct?: number;
+  }) => apiRequest<SessionResponse>("/sessions", {
+    method: "POST",
+    body: JSON.stringify(data),
+  }),
+  listCycles: (sessionId: string) =>
+    apiRequest<CycleResponse[]>(`/sessions/${sessionId}/cycles`),
+  runCycle: (sessionId: string, symbol: string) =>
+    apiRequest<CycleResponse>(`/sessions/${sessionId}/cycles/${symbol}`, {
+      method: "POST",
+    }),
+  stopSession: (sessionId: string) =>
+    apiRequest<{ session_id: string; status: string }>(
+      `/sessions/${sessionId}/stop`,
+      { method: "POST" }
+    ),
+
+  // Accounts
+  listAccounts: () => apiRequest<AccountSummary[]>("/accounts"),
+  listPositions: (accountId: string) =>
+    apiRequest<PositionSummary[]>(`/accounts/${accountId}/positions`),
+
+  // Orders / Executions
+  submitOrder: (data: OrderProposalRequest) =>
+    apiRequest<ExecutionResponse>("/executions", {
+      method: "POST",
+      body: JSON.stringify(data),
+    }),
+  listExecutions: (accountId: string) =>
+    apiRequest<
+      Array<{
+        execution_id: string;
+        proposal_id: string;
+        symbol: string;
+        side: string;
+        status: string;
+        order_id: string | null;
+        risk_approved: boolean | null;
+        risk_reason: string | null;
+        created_at: string;
+      }>
+    >(`/executions/${accountId}`),
+
+  // Risk
+  getRiskReport: (accountId: string) =>
+    apiRequest<RiskReportResponse>(`/risk/${accountId}/report`),
+
+  // Analytics
+  getSnapshot: (sessionId: string) =>
+    apiRequest<UnifiedSnapshot>(
+      `/analytics/session/${sessionId}/snapshot`
+    ),
+  listEvidence: (artifactType?: string) => {
+    const params = artifactType ? `?artifact_type=${artifactType}` : "";
+    return apiRequest<EvidenceListItem[]>(`/analytics/evidence${params}`);
+  },
+  verifyEvidence: (artifactId: string) =>
+    apiRequest<EvidenceVerifyResponse>(
+      `/analytics/evidence/${artifactId}/verify`
+    ),
+
+  // M4.6 Market Observatory
+  listInstruments: () => apiRequest<InstrumentsResponse>("/market/instruments"),
+  getMarketOverview: (instrumentId: string = "BTC/USD") =>
+    apiRequest<MarketOverviewResponse>(
+      `/market/overview?instrument_id=${encodeURIComponent(instrumentId)}`
+    ),
+  getMarketCandles: (
+    instrumentId: string,
+    timeframe: string = "1h",
+    start?: string,
+    end?: string,
+    limit: number = 100
+  ) => {
+    const params = new URLSearchParams({
+      instrument_id: instrumentId,
+      timeframe,
+      limit: String(limit),
+    });
+    if (start) params.set("start", start);
+    if (end) params.set("end", end);
+    return apiRequest<MarketCandlesResponse>(`/market/candles?${params}`);
+  },
+  getMarketWatchlist: () =>
+    apiRequest<MarketWatchlistResponse>("/market/watchlist"),
+  addToWatchlist: (item: MarketWatchlistItem) =>
+    apiRequest<MarketWatchlistResponse>("/market/watchlist", {
+      method: "POST",
+      body: JSON.stringify(item),
+    }),
+  removeFromWatchlist: (instrumentId: string) =>
+    apiRequest<MarketWatchlistResponse>(
+      `/market/watchlist/${encodeURIComponent(instrumentId)}`,
+      { method: "DELETE" }
+    ),
+
+  // M4.5 Data Quality (for Market Observatory panel)
+  getDataQuality: (instrumentId?: string, timeframe?: string) => {
+    const params = new URLSearchParams();
+    if (instrumentId) params.set("instrument_id", instrumentId);
+    if (timeframe) params.set("timeframe", timeframe);
+    return apiRequest<MarketDataQuality>(
+      `/data-quality-summary?${params.toString()}`
+    );
+  },
+};

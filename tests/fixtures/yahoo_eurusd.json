@@ -1,0 +1,22 @@
+{
+  "chart": {
+    "result": [
+      {
+        "meta": { "symbol": "EURUSD=X", "currency": "USD" },
+        "timestamp": [1704153600, 1704067200, 1704240000, 1704326400],
+        "indicators": {
+          "quote": [
+            {
+              "open": [1.10, 1.09, 1.11, null],
+              "high": [1.12, 1.10, 1.12, null],
+              "low": [1.09, 1.08, 1.10, null],
+              "close": [1.11, 1.09, 1.11, null],
+              "volume": [100, 120, 140, null]
+            }
+          ]
+        }
+      }
+    ],
+    "error": null
+  }
+}
