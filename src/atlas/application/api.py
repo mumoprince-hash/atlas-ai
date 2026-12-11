@@ -1914,6 +1914,41 @@ if __name__ == "__main__":
     uvicorn.run(app, host="127.0.0.1", port=8000)
 
 
+@app.get("/intelligence/predictions")
+async def list_predictions(limit: int = 20) -> dict[str, Any]:
+    """Return recent real prediction records from the ledger (no synthetic data)."""
+    try:
+        records = app_state.ledger_store.list_predictions()
+    except Exception:
+        records = []
+    records = sorted(records, key=lambda r: r.decision_timestamp, reverse=True)[: max(1, min(limit, 100))]
+    return {
+        "predictions": [
+            {
+                "prediction_id": r.prediction_id,
+                "instrument": r.instrument,
+                "asset_class": r.asset_class,
+                "timeframe": r.timeframe,
+                "direction": r.direction,
+                "prediction_type": r.prediction_type,
+                "predicted_probability": r.predicted_probability,
+                "predicted_confidence": r.predicted_confidence,
+                "predicted_value": r.predicted_value,
+                "model_family": r.model_family,
+                "model_id": r.model_id,
+                "model_version": r.model_version,
+                "decision_timestamp": r.decision_timestamp,
+                "prediction_timestamp": r.prediction_timestamp,
+                "horizon_bars": r.horizon_bars,
+                "status": r.status.value if hasattr(r.status, "value") else str(r.status),
+                "data_source": r.data_source,
+            }
+            for r in records
+        ],
+        "count": len(records),
+    }
+
+
 # ---------------------------------------------------------------------------
 # Static file serving for frontend
 # ---------------------------------------------------------------------------

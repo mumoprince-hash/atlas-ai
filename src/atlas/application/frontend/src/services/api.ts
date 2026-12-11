@@ -204,4 +204,7 @@ export const api = {
       balances: { asset: string; total: string; free: string; used: string }[];
       count: number;
     }>("/market/kraken/balances"),
+
+  getPredictions: (limit = 20) =>
+    apiRequest<{ predictions: any[]; count: number }>(`/intelligence/predictions?limit=${limit}`),
 };
