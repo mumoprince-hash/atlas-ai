@@ -1,6 +1,5 @@
 // ATLAS Market Observatory - Market Overview Component
 import { useEffect, useState } from "react";
-import { useAppState } from "../../store";
 import { api } from "../../services/api";
 import type { MarketOverview, MarketCandle } from "../../types";
 import { Panel, PanelHeader, StatCard, Badge, Alert, EmptyState } from "../ui";
@@ -10,9 +9,8 @@ export function MarketOverview({ instrumentId }: { instrumentId: string }) {
   const [overview, setOverview] = useState<MarketOverview | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
-  const { refreshHealth } = useAppState();
 
-  const fetchOverview = useEffect(() => {
+  useEffect(() => {
     let cancelled = false;
     (async () => {
       try {

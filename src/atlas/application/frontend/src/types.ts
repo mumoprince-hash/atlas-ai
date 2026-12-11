@@ -179,6 +179,7 @@ export interface MarketOverviewResponse {
 }
 
 export interface MarketWatchlistItem {
+  account_id?: string;
   instrument_id: string;
   symbol: string;
   asset_class: string;

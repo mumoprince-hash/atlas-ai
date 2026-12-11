@@ -1,12 +1,11 @@
 // ATLAS Application - Market Observatory Page (M4.6)
 // Real market data from Coinbase public provider via backend API
 import { useCallback, useEffect, useRef, useState } from "react";
-import { PageHeader, Panel, PanelHeader } from "../components/ui";
-import { Search, CandlestickChart as CandleIcon, ListFilter, Activity, Shield, Wifi, WifiOff, Clock } from "lucide-react";
-import { useAppState } from "../../store";
-import { api } from "../../services/api";
-import { wsService } from "../../services/websocket";
-import type { InstrumentSummary, MarketCandle, TickerUpdate } from "../../types";
+import { PageHeader, Panel, PanelHeader, Badge } from "../components/ui";
+import { Search, CandlestickChart as CandleIcon, Activity, Shield, Clock } from "lucide-react";
+import { api } from "../services/api";
+import { wsService } from "../services/websocket";
+import type { InstrumentSummary, MarketCandle, MarketDataQuality } from "../types";
 import { MarketOverview } from "../components/market/MarketOverview";
 import { WatchlistPanel, DataQualityPanel } from "../components/market/WatchlistPanel";
 
@@ -22,8 +21,8 @@ export function MarketObservatoryPage() {
   const [ticker, setTicker] = useState<Record<string, any>>({});
   const [wsConnected, setWsConnected] = useState(false);
   const [lastUpdate, setLastUpdate] = useState<string | null>(null);
+  const [, setQuality] = useState<MarketDataQuality | null>(null);
 
-  const { apiReachable, connection } = useAppState();
   const tickerRef = useRef(ticker);
   tickerRef.current = ticker;
 
@@ -34,7 +33,6 @@ export function MarketObservatoryPage() {
         setLoading(true);
         const res = await api.listInstruments();
         setInstruments(res.instruments);
-        // Select first instrument (prefer BTC/USD)
         const btc = res.instruments.find((i) => i.symbol === "BTC/USD");
         const first = btc || res.instruments[0];
         if (first) {
@@ -75,7 +73,7 @@ export function MarketObservatoryPage() {
     if (wsService.isMarketConnected() && selectedInstrument) {
       wsService.subscribeMarket(selectedInstrument, "ticker");
     }
-  }, [selectedInstrument, wsService.isMarketConnected()]);
+  }, [selectedInstrument, wsConnected]);
 
   // Fetch candles for selected instrument
   const fetchCandles = useCallback(async () => {
@@ -94,7 +92,7 @@ export function MarketObservatoryPage() {
   }, [selectedInstrument, timeframe]);
 
   useEffect(() => {
-    fetchCandles();
+    void fetchCandles();
   }, [fetchCandles]);
 
   // Fetch data quality for selected instrument
@@ -103,17 +101,14 @@ export function MarketObservatoryPage() {
     try {
       const res = await api.getDataQuality(selectedInstrument, timeframe);
       setQuality(res);
-    } catch (err) {
-      // Non-fatal
+    } catch {
       setQuality(null);
     }
   }, [selectedInstrument, timeframe]);
 
   useEffect(() => {
-    fetchQuality();
+    void fetchQuality();
   }, [fetchQuality]);
-
-  const livePrice = selectedInstrument ? tickerRef.current[selectedInstrument] : null;
 
   const handleInstrumentSelect = (e: React.ChangeEvent<HTMLSelectElement>) => {
     const id = e.target.value;
@@ -134,7 +129,7 @@ export function MarketObservatoryPage() {
     );
   }
 
-  if (error) {
+  if (error && !instruments.length) {
     return (
       <div className="space-y-6">
         <PageHeader eyebrow="Markets" title="Market Observatory" description="Real-time market intelligence from Coinbase public data." />
@@ -181,31 +176,37 @@ export function MarketObservatoryPage() {
       />
 
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
-        {/* Market Overview + Chart (left, spans 8) */}
         <Panel className="lg:col-span-8 p-0">
           <PanelHeader>
-            <div className="flex items-center justify-between">
+            <div className="flex items-center justify-between gap-3">
               <div className="flex items-center gap-2">
                 <CandleIcon size={16} className="text-electric-blue" />
                 <h3 className="text-base font-semibold text-foreground">Price Chart</h3>
               </div>
-              <selectTimeframe
-                value={timeframe}
-                onChange={setTimeframe}
-              />
-              <Badge variant={selectedInst?.status === "ACTIVE" ? "success" : "default"}>
-                {selectedInst?.status || "unknown"}
-              </Badge>
+              <div className="flex items-center gap-2">
+                <select
+                  value={timeframe}
+                  onChange={(e) => setTimeframe(e.target.value)}
+                  className="flex h-9 w-32 rounded-xl border border-white/[0.08] bg-[#0f1623] px-2 py-1.5 text-xs text-foreground outline-none transition focus:border-electric-blue/40"
+                >
+                  {SUPPORTED_TIMEFRAMES.map((tf) => (
+                    <option key={tf} value={tf}>{tf}</option>
+                  ))}
+                </select>
+                <Badge variant={selectedInst?.status === "ACTIVE" ? "success" : "default"}>
+                  {selectedInst?.status || "unknown"}
+                </Badge>
+              </div>
             </div>
             <p className="mt-1 text-sm text-muted-foreground">
-              {selectedInst?.symbol || "Select instrument"} • {selectedInst?.provider_ids.coinbase || "—"}
+              {selectedInst?.symbol || "Select instrument"} • {selectedInst?.provider_ids?.coinbase || "—"}
             </p>
           </PanelHeader>
 
           {selectedInstrument ? (
             <div className="p-6">
               <MarketOverview instrumentId={selectedInstrument} />
-              <ChartPanel candles={candles} instrumentId={selectedInstrument} />
+              <ChartPanel candles={candles} />
             </div>
           ) : (
             <div className="p-6 flex h-[500px] items-center justify-center rounded-xl border border-dashed border-white/[0.08] bg-white/[0.01]">
@@ -217,10 +218,8 @@ export function MarketObservatoryPage() {
           )}
         </Panel>
 
-        {/* Right panel: Instrument selector + Watchlist + Data Quality */}
         <Panel className="lg:col-span-4 p-0">
           <div className="space-y-6 p-6">
-            {/* Instrument Discovery */}
             <div className="space-y-4">
               <div className="flex items-center justify-between">
                 <h3 className="text-sm font-semibold uppercase tracking-[0.14em] text-muted-foreground">Instrument Discovery</h3>
@@ -236,7 +235,7 @@ export function MarketObservatoryPage() {
                   <option value="">Select instrument...</option>
                   {instruments.map((inst) => (
                     <option key={inst.canonical_id} value={inst.canonical_id}>
-                      {inst.symbol} ({inst.provider_ids.coinbase || inst.canonical_id})
+                      {inst.symbol} ({inst.provider_ids?.coinbase || inst.canonical_id})
                     </option>
                   ))}
                 </select>
@@ -253,10 +252,7 @@ export function MarketObservatoryPage() {
               )}
             </div>
 
-            {/* Watchlist */}
             <WatchlistPanel />
-
-            {/* Data Quality */}
             <DataQualityPanel instrumentId={selectedInstrument || ""} />
           </div>
         </Panel>
@@ -269,23 +265,7 @@ function cn(...classes: (string | boolean | undefined | null)[]): string {
   return classes.filter(Boolean).join(" ");
 }
 
-function selectTimeframe({ value, onChange }: { value: string; onChange: (v: string) => void }) {
-  return (
-    <select
-      value={value}
-      onChange={(e) => onChange(e.target.value)}
-      className="flex h-9 w-32 rounded-xl border border-white/[0.08] bg-[#0f1623] px-2 py-1.5 text-xs text-foreground outline-none transition focus:border-electric-blue/40"
-    >
-      {SUPPORTED_TIMEFRAMES.map((tf) => (
-        <option key={tf} value={tf}>
-          {tf}
-        </option>
-      ))}
-    </select>
-  );
-}
-
-function ChartPanel({ candles, instrumentId }: { candles: MarketCandle[]; instrumentId: string }) {
+function ChartPanel({ candles }: { candles: MarketCandle[] }) {
   if (!candles || candles.length === 0) {
     return (
       <div className="mt-4 flex h-[240px] items-center justify-center rounded-xl border border-dashed border-white/[0.08] bg-white/[0.01]">
@@ -297,15 +277,10 @@ function ChartPanel({ candles, instrumentId }: { candles: MarketCandle[]; instru
     );
   }
 
-  // Calculate price range for Y axis
   const prices = candles.flatMap((c) => [parseFloat(c.high), parseFloat(c.low)]);
   const maxPrice = Math.max(...prices);
   const minPrice = Math.min(...prices);
   const priceRange = maxPrice - minPrice || 1;
-
-  // Calculate volume range
-  const volumes = candles.map((c) => parseFloat(c.volume));
-  const maxVolume = Math.max(...volumes) || 1;
 
   const width = 600;
   const height = 240;
@@ -315,7 +290,6 @@ function ChartPanel({ candles, instrumentId }: { candles: MarketCandle[]; instru
 
   const xScale = (i: number) => padding + (i / Math.max(candles.length - 1, 1)) * chartWidth;
   const yScale = (price: number) => height - padding - ((price - minPrice) / priceRange) * chartHeight;
-  const vYScale = (vol: number) => height - padding - (vol / maxVolume) * (chartHeight * 0.3);
 
   return (
     <div className="mt-4">
@@ -331,18 +305,10 @@ function ChartPanel({ candles, instrumentId }: { candles: MarketCandle[]; instru
           </linearGradient>
         </defs>
 
-        {/* Price axis labels */}
-        <text x={10} y={yScale(maxPrice)} fill="#94a3b8" fontSize={10}>
-          {maxPrice.toFixed(2)}
-        </text>
-        <text x={10} y={yScale((maxPrice + minPrice) / 2)} fill="#94a3b8" fontSize={10}>
-          {((maxPrice + minPrice) / 2).toFixed(2)}
-        </text>
-        <text x={10} y={yScale(minPrice)} fill="#94a3b8" fontSize={10}>
-          {minPrice.toFixed(2)}
-        </text>
+        <text x={10} y={yScale(maxPrice)} fill="#94a3b8" fontSize={10}>{maxPrice.toFixed(2)}</text>
+        <text x={10} y={yScale((maxPrice + minPrice) / 2)} fill="#94a3b8" fontSize={10}>{((maxPrice + minPrice) / 2).toFixed(2)}</text>
+        <text x={10} y={yScale(minPrice)} fill="#94a3b8" fontSize={10}>{minPrice.toFixed(2)}</text>
 
-        {/* Candles */}
         {candles.map((c, i) => {
           const open = parseFloat(c.open);
           const high = parseFloat(c.high);
@@ -350,38 +316,15 @@ function ChartPanel({ candles, instrumentId }: { candles: MarketCandle[]; instru
           const close = parseFloat(c.close);
           const isUp = close >= open;
           const x = xScale(i);
-          const w = Math.max(6, chartWidth / candles.length * 0.6);
-
-          // Wick
-          const wickEl = (
-            <line
-              key={`wick-${i}`}
-              x1={x}
-              y1={yScale(high)}
-              x2={x}
-              y2={yScale(low)}
-              stroke={isUp ? "#10b981" : "#ef4444"}
-              strokeWidth={1}
-            />
-          );
-
-          // Body
+          const w = Math.max(6, (chartWidth / candles.length) * 0.6);
           const bodyTop = yScale(Math.max(open, close));
           const bodyBottom = yScale(Math.min(open, close));
           const bodyHeight = Math.max(1, bodyBottom - bodyTop);
 
           return (
             <g key={`candle-${i}`}>
-              {wickEl}
-              <rect
-                x={x - w / 2}
-                y={bodyTop}
-                width={w}
-                height={bodyHeight}
-                fill={isUp ? "url(#grad-up)" : "url(#grad-down)"}
-                stroke={isUp ? "#10b981" : "#ef4444"}
-                strokeWidth={1}
-              />
+              <line x1={x} y1={yScale(high)} x2={x} y2={yScale(low)} stroke={isUp ? "#10b981" : "#ef4444"} strokeWidth={1} />
+              <rect x={x - w / 2} y={bodyTop} width={w} height={bodyHeight} fill={isUp ? "url(#grad-up)" : "url(#grad-down)"} stroke={isUp ? "#10b981" : "#ef4444"} strokeWidth={1} />
             </g>
           );
         })}

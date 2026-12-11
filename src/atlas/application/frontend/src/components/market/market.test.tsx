@@ -1,5 +1,5 @@
 // M4.6 Market Observer frontend tests
-import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
+import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { api } from '../../services/api'
 import { wsService } from '../../services/websocket'
 

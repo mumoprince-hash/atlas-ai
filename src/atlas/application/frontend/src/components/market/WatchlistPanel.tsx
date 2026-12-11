@@ -1,9 +1,8 @@
 // ATLAS Market Observatory - Watchlist Component
 import { useCallback, useEffect, useState } from "react";
-import { useAppState } from "../../store";
 import { api } from "../../services/api";
 import type { MarketWatchlistItem } from "../../types";
-import { Panel, PanelHeader, Button, Input, Badge, EmptyState, StatusPill } from "../ui";
+import { Panel, PanelHeader, Button, Input, Badge, EmptyState } from "../ui";
 import { Search, Plus, Trash2, Activity, ShieldAlert } from "lucide-react";
 
 export function WatchlistPanel() {
@@ -44,6 +43,7 @@ export function WatchlistPanel() {
       }
 
       await api.addToWatchlist({
+        account_id: "default",
         instrument_id: inst.canonical_id,
         symbol: inst.symbol,
         asset_class: inst.asset_class,

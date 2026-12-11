@@ -14,7 +14,6 @@ import type {
   EvidenceListItem,
   EvidenceVerifyResponse,
   UnifiedSnapshot,
-  InstrumentSummary,
   InstrumentsResponse,
   MarketCandlesResponse,
   MarketOverviewResponse,
@@ -175,16 +174,16 @@ export const api = {
     if (end) params.set("end", end);
     return apiRequest<MarketCandlesResponse>(`/market/candles?${params}`);
   },
-  getMarketWatchlist: () =>
-    apiRequest<MarketWatchlistResponse>("/market/watchlist"),
-  addToWatchlist: (item: MarketWatchlistItem) =>
+  getMarketWatchlist: (accountId = "default") =>
+    apiRequest<MarketWatchlistResponse>(`/market/watchlist?account_id=${encodeURIComponent(accountId)}`),
+  addToWatchlist: (item: MarketWatchlistItem & { account_id?: string }) =>
     apiRequest<MarketWatchlistResponse>("/market/watchlist", {
       method: "POST",
-      body: JSON.stringify(item),
+      body: JSON.stringify({ account_id: "default", ...item }),
     }),
-  removeFromWatchlist: (instrumentId: string) =>
+  removeFromWatchlist: (instrumentId: string, accountId = "default") =>
     apiRequest<MarketWatchlistResponse>(
-      `/market/watchlist/${encodeURIComponent(instrumentId)}`,
+      `/market/watchlist/${encodeURIComponent(instrumentId)}?account_id=${encodeURIComponent(accountId)}`,
       { method: "DELETE" }
     ),
 

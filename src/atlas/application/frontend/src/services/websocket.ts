@@ -156,7 +156,7 @@ export class WebSocketService {
         this.marketConnectionHandlers.forEach((h) => h(true));
         // Re-subscribe to all instruments on reconnect
         this.marketSubscriptions.forEach((sub) => {
-          this.marketSubscribe(sub.instrumentId, sub.channel);
+          this.subscribeMarket(sub.instrumentId, sub.channel);
         });
       };
 

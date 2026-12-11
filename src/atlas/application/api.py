@@ -159,9 +159,15 @@ app = FastAPI(
     dependencies=[Depends(get_current_user)],
 )
 
+_default_cors_origins = ["http://127.0.0.1:5173", "http://localhost:5173"]
+_extra_cors_origins = [
+    o.strip()
+    for o in os.environ.get("CORS_ORIGINS", "").split(",")
+    if o.strip()
+]
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["http://127.0.0.1:5173", "http://localhost:5173"],  # Frontend dev server
+    allow_origins=list(dict.fromkeys([*_default_cors_origins, *_extra_cors_origins])),
     allow_credentials=True,
     allow_methods=["GET", "POST", "PUT", "DELETE", "OPTIONS"],
     allow_headers=["*"],
@@ -458,7 +464,7 @@ class MarketOverviewResponse(BaseModel):
 
 
 class MarketWatchlistItem(BaseModel):
-    account_id: str
+    account_id: str = "default"
     instrument_id: str
     symbol: str
     asset_class: str
@@ -1412,10 +1418,10 @@ async def market_candles(
 
 
 @app.get("/market/watchlist", response_model=MarketWatchlistResponse)
-async def market_watchlist(account_id: str) -> MarketWatchlistResponse:
+async def market_watchlist(account_id: str = "default") -> MarketWatchlistResponse:
     """Return the user's watchlist, scoped to account_id."""
     if not account_id or not account_id.strip():
-        raise HTTPException(status_code=400, detail="account_id is required")
+        account_id = "default"
     items = app_state.watchlist_store.list_watchlist(account_id=account_id)
     return MarketWatchlistResponse(
         watchlist=[
@@ -1474,11 +1480,11 @@ async def market_watchlist_add(item: MarketWatchlistItem) -> MarketWatchlistResp
 
 @app.delete("/market/watchlist/{instrument_id}", response_model=MarketWatchlistResponse)
 async def market_watchlist_remove(
-    instrument_id: str, account_id: str
+    instrument_id: str, account_id: str = "default"
 ) -> MarketWatchlistResponse:
     """Remove an instrument from the watchlist."""
     if not account_id or not account_id.strip():
-        raise HTTPException(status_code=400, detail="account_id is required")
+        account_id = "default"
 
     removed = app_state.watchlist_store.remove_watchlist_item(
         account_id=account_id, instrument_id=instrument_id
