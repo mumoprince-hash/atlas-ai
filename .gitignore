@@ -49,3 +49,5 @@ _tmp.py
 NUL
 src/atlas/application/frontend/.env
 src/atlas/application/frontend/.env.local
+
+src/*.egg-info/
