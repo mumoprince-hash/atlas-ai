@@ -1511,6 +1511,44 @@ async def market_watchlist_remove(
     )
 
 
+@app.get("/market/kraken/balances")
+async def kraken_balances() -> dict[str, Any]:
+    """Return real Kraken account balances (read-only)."""
+    from atlas.market_data.providers.kraken import (
+        KrakenAuthenticationError,
+        KrakenClient,
+        KrakenInsufficientPermissionsError,
+    )
+    try:
+        client = KrakenClient()
+        snapshot = client.get_balances()
+    except (KrakenAuthenticationError, KrakenInsufficientPermissionsError) as e:
+        raise HTTPException(status_code=401, detail=str(e)) from e
+    except Exception as e:
+        raise HTTPException(status_code=502, detail=f"Kraken API error: {e}") from e
+    return {
+        "provider": snapshot.source,
+        "timestamp": snapshot.timestamp,
+        "provenance": {
+            "source": snapshot.provider_provenance.source,
+            "provider_generated_at": snapshot.provider_provenance.provider_generated_at,
+            "received_at": snapshot.provider_provenance.received_at,
+            "validated_at": snapshot.provider_provenance.validated_at,
+            "validation_passed": snapshot.provider_provenance.validation_passed,
+        },
+        "balances": [
+            {
+                "asset": b.asset,
+                "total": str(b.total),
+                "free": str(b.free),
+                "used": str(b.used),
+            }
+            for b in snapshot.balances.values()
+        ],
+        "count": len(snapshot.balances),
+    }
+
+
 # ---------------------------------------------------------------------------
 # WebSocket for live market data (M4.6 Phase E)
 # ---------------------------------------------------------------------------

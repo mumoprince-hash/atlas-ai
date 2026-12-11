@@ -24,8 +24,13 @@ from urllib.request import (
     Request,
     build_opener,
     getproxies_environment,
-    getproxies_registry,
 )
+
+try:
+    from urllib.request import getproxies_registry  # type: ignore[attr-defined]
+except ImportError:  # non-Windows / older builds
+    def getproxies_registry() -> dict[str, str]:
+        return {}
 
 from .errors import MarketDataError
 
