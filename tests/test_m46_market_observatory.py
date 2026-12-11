@@ -10,6 +10,7 @@ Tests the new market observability API endpoints:
 """
 
 import asyncio
+import json
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -491,6 +492,21 @@ class TestMarketWebSocket:
             assert data["data"]["status"] == "unsubscribed"
 
 
+class _MockWebSocket:
+    def __init__(self):
+        self.messages = []
+        self.closed = False
+
+    async def send_text(self, message: str):
+        self.messages.append(message)
+
+    async def accept(self):
+        pass
+
+    async def close(self):
+        self.closed = True
+
+
 class TestWebSocketStreaming:
     """Test WebSocket streaming broadcast logic directly.
 
@@ -532,11 +548,10 @@ class TestWebSocketStreaming:
         self, market_manager_fixture, mock_websocket
     ):
         """Subscribed client receives broadcast messages."""
-        engine = market_manager_fixture
-        engine.connect(mock_websocket)
-        engine.subscribe(mock_websocket, "CRYPTO:BTC/USD:COINBASE")
-
         import asyncio
+        engine = market_manager_fixture
+        asyncio.get_event_loop().run_until_complete(engine.connect(mock_websocket))
+        engine.subscribe(mock_websocket, "BTC/USD")
 
         message = {
             "type": "ticker",
@@ -560,12 +575,12 @@ class TestWebSocketStreaming:
     ):
         """Client not subscribed to an instrument does not receive its messages."""
         engine = market_manager_fixture
-        ws1 = MockWebSocket()
-        ws2 = MockWebSocket()
+        ws1 = _MockWebSocket()
+        ws2 = _MockWebSocket()
 
-        engine.connect(ws1)
-        engine.connect(ws2)
-        engine.subscribe(ws1, "CRYPTO:BTC/USD:COINBASE")
+        asyncio.get_event_loop().run_until_complete(engine.connect(ws1))
+        asyncio.get_event_loop().run_until_complete(engine.connect(ws2))
+        engine.subscribe(ws1, "BTC/USD")
         # ws2 is NOT subscribed to BTC/USD
 
         message = {"type": "ticker", "instrument_id": "BTC/USD", "data": {}}
@@ -584,9 +599,9 @@ class TestWebSocketStreaming:
     ):
         """Subscribing twice to same instrument sends message once."""
         engine = market_manager_fixture
-        ws = MockWebSocket()
+        ws = _MockWebSocket()
 
-        engine.connect(ws)
+        asyncio.get_event_loop().run_until_complete(engine.connect(ws))
         engine.subscribe(ws, "CRYPTO:BTC/USD:COINBASE")
         engine.subscribe(ws, "CRYPTO:BTC/USD:COINBASE")  # duplicate
 
@@ -598,11 +613,11 @@ class TestWebSocketStreaming:
     ):
         """Disconnect removes all subscriptions for that connection."""
         engine = market_manager_fixture
-        ws1 = MockWebSocket()
-        ws2 = MockWebSocket()
+        ws1 = _MockWebSocket()
+        ws2 = _MockWebSocket()
 
-        engine.connect(ws1)
-        engine.connect(ws2)
+        asyncio.get_event_loop().run_until_complete(engine.connect(ws1))
+        asyncio.get_event_loop().run_until_complete(engine.connect(ws2))
         engine.subscribe(ws1, "CRYPTO:BTC/USD:COINBASE")
         engine.subscribe(ws2, "CRYPTO:BTC/USD:COINBASE")
         engine.subscribe(ws1, "CRYPTO:ETH/USD:COINBASE")

@@ -1,7 +1,7 @@
 // ATLAS Application - AI Intelligence Page
 import { useEffect, useState } from "react";
 import { Panel, PanelHeader, EmptyState, PageHeader, StatCard, Badge } from "../components/ui";
-import { BrainCircuit, Target, Gauge, GitBranch } from "lucide-react";
+import { BrainCircuit, Target, Gauge, GitBranch, Play, Loader2 } from "lucide-react";
 import { api } from "../services/api";
 
 type Prediction = {
@@ -24,37 +24,116 @@ type Prediction = {
   data_source: string;
 };
 
+const DEFAULT_SYMBOLS = ["BTC/USD", "ETH/USD", "SOL/USD"];
+
 export function AiIntelligencePage() {
   const [predictions, setPredictions] = useState<Prediction[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const [symbol, setSymbol] = useState("BTC/USD");
+  const [sessionId, setSessionId] = useState<string | null>(null);
+  const [running, setRunning] = useState(false);
+  const [runError, setRunError] = useState<string | null>(null);
+  const [lastCycle, setLastCycle] = useState<any>(null);
+
+  const loadPredictions = async () => {
+    try {
+      setLoading(true);
+      const res = await api.getPredictions(50);
+      setPredictions((res.predictions || []) as Prediction[]);
+      setError(null);
+    } catch (e: any) {
+      setError(e?.message || "Unable to load predictions");
+    } finally {
+      setLoading(false);
+    }
+  };
 
   useEffect(() => {
-    (async () => {
-      try {
-        setLoading(true);
-        const res = await api.getPredictions(50);
-        setPredictions((res.predictions || []) as Prediction[]);
-      } catch (e: any) {
-        setError(e?.message || "Unable to load predictions");
-      } finally {
-        setLoading(false);
-      }
-    })();
+    loadPredictions();
   }, []);
+
+  const handleRunCycle = async () => {
+    setRunning(true);
+    setRunError(null);
+    try {
+      let sid = sessionId;
+      if (!sid) {
+        const session = await api.startSession({
+          account_id: "default",
+          symbols: [symbol],
+          timeframe: "1h",
+          bars: 200,
+          max_cycles: 100,
+        });
+        sid = session.session_id;
+        setSessionId(sid);
+      }
+      const cycle = await api.runCycle(sid, symbol);
+      setLastCycle(cycle);
+      await loadPredictions();
+    } catch (e: any) {
+      setRunError(e?.message || "Failed to run analysis cycle");
+    } finally {
+      setRunning(false);
+    }
+  };
 
   const modelCount = new Set(predictions.map((p) => `${p.model_family}:${p.model_id}`)).size;
   const latest = predictions[0];
 
   return (
     <div className="space-y-6">
-      <PageHeader eyebrow="Intelligence" title="AI Intelligence" description="Real model predictions recorded by ATLAS. Outputs are decision-support signals and must be reviewed alongside risk controls." />
+      <PageHeader eyebrow="Intelligence" title="AI Intelligence" description="Real model predictions recorded by ATLAS. Run an analysis cycle to generate a real prediction for a selected instrument." />
       <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4">
         <StatCard title="Active Models" value={String(modelCount || 0)} subtitle={modelCount ? "Models with recorded predictions" : "No model registry data"} icon={<BrainCircuit size={18} />} />
         <StatCard title="Predictions" value={String(predictions.length)} subtitle="Recorded predictions" icon={<Target size={18} />} />
         <StatCard title="Calibration" value={latest?.predicted_confidence != null ? `${(latest.predicted_confidence * 100).toFixed(1)}%` : "--"} subtitle="Latest prediction confidence" icon={<Gauge size={18} />} />
         <StatCard title="Attribution" value={latest?.model_family || "--"} subtitle={latest ? "Latest model family" : "Model/strategy contribution"} icon={<GitBranch size={18} />} />
       </div>
+
+      <Panel>
+        <PanelHeader>
+          <div>
+            <h3 className="text-base font-semibold text-foreground">Run Analysis Cycle</h3>
+            <p className="mt-1 text-sm text-muted-foreground">Runs a real ATLAS session cycle (market data → prediction → risk-checked decision record). No synthetic predictions.</p>
+          </div>
+        </PanelHeader>
+        <div className="flex flex-col gap-3 sm:flex-row sm:items-end">
+          <label className="block">
+            <span className="mb-1 block text-xs font-medium uppercase tracking-wider text-muted-foreground">Instrument</span>
+            <select
+              value={symbol}
+              onChange={(e) => setSymbol(e.target.value)}
+              className="h-10 rounded-lg border border-border/60 bg-background px-3 text-sm text-foreground"
+            >
+              {DEFAULT_SYMBOLS.map((s) => (
+                <option key={s} value={s}>{s}</option>
+              ))}
+            </select>
+          </label>
+          <button
+            onClick={handleRunCycle}
+            disabled={running}
+            className="inline-flex h-10 items-center gap-2 rounded-lg bg-primary px-4 text-sm font-medium text-primary-foreground disabled:opacity-60"
+          >
+            {running ? <Loader2 size={16} className="animate-spin" /> : <Play size={16} />}
+            {running ? "Running cycle..." : "Run analysis cycle"}
+          </button>
+          {sessionId && <span className="text-xs text-muted-foreground">Session: <span className="mono">{sessionId.slice(0, 8)}…</span></span>}
+        </div>
+        {runError && <div className="mt-3 rounded-lg border border-red-500/30 bg-red-500/10 px-3 py-2 text-sm text-red-200">{runError}</div>}
+        {lastCycle && (
+          <div className="mt-3 rounded-lg border border-white/[0.08] bg-white/[0.02] px-3 py-2 text-sm text-slate-200">
+            <div className="flex flex-wrap gap-x-4 gap-y-1">
+              <span>Status: <span className="font-medium">{lastCycle.status}</span></span>
+              <span>Symbol: <span className="mono">{lastCycle.symbol}</span></span>
+              <span>Prediction: <span className="mono">{lastCycle.prediction_id || "none"}</span></span>
+              {lastCycle.reason && <span className="text-muted-foreground">Reason: {lastCycle.reason}</span>}
+            </div>
+          </div>
+        )}
+      </Panel>
 
       <Panel>
         <PanelHeader>
@@ -70,7 +149,7 @@ export function AiIntelligencePage() {
         ) : error ? (
           <EmptyState title="Unable to load predictions" description={error} />
         ) : predictions.length === 0 ? (
-          <EmptyState title="No prediction data yet" description="No predictions have been recorded yet. Run a session/cycle to generate real model predictions and they will appear here." />
+          <EmptyState title="No prediction data yet" description="No predictions have been recorded yet. Use “Run analysis cycle” above to generate a real model prediction." />
         ) : (
           <div className="overflow-x-auto">
             <table className="w-full">

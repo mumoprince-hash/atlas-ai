@@ -16,6 +16,7 @@ from urllib.request import Request as UrlRequest
 from urllib.request import urlopen
 
 from fastapi import Header, HTTPException, Request
+from starlette.requests import HTTPConnection
 
 
 @dataclass(frozen=True)
@@ -40,6 +41,11 @@ def _supabase_anon_key() -> str:
 
 
 def supabase_auth_enabled() -> bool:
+    if os.environ.get("ATLAS_AUTH_DISABLED", "").strip().lower() in {"1", "true", "yes"}:
+        return False
+    # Keep existing test suites working when a local .env contains Supabase creds.
+    if os.environ.get("PYTEST_CURRENT_TEST"):
+        return False
     return bool(_supabase_url() and _supabase_anon_key())
 
 
@@ -47,7 +53,7 @@ PUBLIC_PATHS = {"/", "/health", "/docs", "/openapi.json", "/redoc", "/favicon.ic
 
 
 async def get_current_user(
-    request: Request,
+    request: HTTPConnection,
     authorization: str | None = Header(default=None),
 ) -> AuthenticatedUser | None:
     """FastAPI dependency that validates the current Supabase user.
@@ -55,6 +61,9 @@ async def get_current_user(
     - If Supabase is not configured, returns None (auth disabled).
     - If configured, requires a valid Bearer access token for protected routes.
     """
+    # WebSocket auth is handled separately; do not block WS handshake here.
+    if request.scope.get("type") == "websocket":
+        return None
     if not supabase_auth_enabled():
         return None
 

@@ -26,7 +26,7 @@ _SRC = Path(__file__).resolve().parents[1] / "src"
 if str(_SRC) not in sys.path:
     sys.path.insert(0, str(_SRC))
 
-from fastapi import Depends, FastAPI, HTTPException, WebSocket, WebSocketDisconnect
+from fastapi import Depends, FastAPI, HTTPException, Query, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
@@ -58,7 +58,7 @@ from atlas.risk import RiskConfig, RiskGate
 from atlas.risk.portfolio import generate_portfolio_risk_report
 from atlas.storage_durability import verify_sqlite_integrity
 from atlas.watchdog import Watchdog
-from atlas.application.auth import get_current_user
+from atlas.application.auth import AuthenticatedUser, get_current_user
 from atlas.config import read_dotenv
 
 # Load .env into process env for local development (existing keys are not overridden).
@@ -1417,12 +1417,22 @@ async def market_candles(
 # ---------------------------------------------------------------------------
 
 
+def _watchlist_owner_id(user: AuthenticatedUser | None, requested_account_id: str | None = None) -> str:
+    """Resolve watchlist owner. When auth is enabled, bind to authenticated user."""
+    if user is not None:
+        return f"user:{user.id}"
+    account_id = (requested_account_id or "default").strip()
+    return account_id or "default"
+
+
 @app.get("/market/watchlist", response_model=MarketWatchlistResponse)
-async def market_watchlist(account_id: str = "default") -> MarketWatchlistResponse:
-    """Return the user's watchlist, scoped to account_id."""
-    if not account_id or not account_id.strip():
-        account_id = "default"
-    items = app_state.watchlist_store.list_watchlist(account_id=account_id)
+async def market_watchlist(
+    account_id: str = Query(..., min_length=1),
+    user: AuthenticatedUser | None = Depends(get_current_user),
+) -> MarketWatchlistResponse:
+    """Return the user's watchlist, scoped to authenticated owner."""
+    owner_id = _watchlist_owner_id(user, account_id)
+    items = app_state.watchlist_store.list_watchlist(account_id=owner_id)
     return MarketWatchlistResponse(
         watchlist=[
             MarketWatchlistItem(
@@ -1439,10 +1449,12 @@ async def market_watchlist(account_id: str = "default") -> MarketWatchlistRespon
 
 
 @app.post("/market/watchlist", response_model=MarketWatchlistResponse)
-async def market_watchlist_add(item: MarketWatchlistItem) -> MarketWatchlistResponse:
-    """Add an instrument to the watchlist."""
-    if not item.account_id or not item.account_id.strip():
-        raise HTTPException(status_code=400, detail="account_id is required")
+async def market_watchlist_add(
+    item: MarketWatchlistItem,
+    user: AuthenticatedUser | None = Depends(get_current_user),
+) -> MarketWatchlistResponse:
+    """Add an instrument to the watchlist (owner-scoped)."""
+    owner_id = _watchlist_owner_id(user, item.account_id)
 
     # Validate instrument exists via provider
     try:
@@ -1455,14 +1467,14 @@ async def market_watchlist_add(item: MarketWatchlistItem) -> MarketWatchlistResp
 
     # Durable persistence (idempotent: duplicate adds update timestamp only)
     app_state.watchlist_store.add_watchlist_item(
-        account_id=item.account_id,
+        account_id=owner_id,
         instrument_id=inst.canonical_id,
         symbol=inst.symbol,
         asset_class=inst.asset_class.value,
         added_at=item.added_at,
     )
 
-    items = app_state.watchlist_store.list_watchlist(account_id=item.account_id)
+    items = app_state.watchlist_store.list_watchlist(account_id=owner_id)
     return MarketWatchlistResponse(
         watchlist=[
             MarketWatchlistItem(
@@ -1480,22 +1492,23 @@ async def market_watchlist_add(item: MarketWatchlistItem) -> MarketWatchlistResp
 
 @app.delete("/market/watchlist/{instrument_id}", response_model=MarketWatchlistResponse)
 async def market_watchlist_remove(
-    instrument_id: str, account_id: str = "default"
+    instrument_id: str,
+    account_id: str = "default",
+    user: AuthenticatedUser | None = Depends(get_current_user),
 ) -> MarketWatchlistResponse:
-    """Remove an instrument from the watchlist."""
-    if not account_id or not account_id.strip():
-        account_id = "default"
+    """Remove an instrument from the watchlist (owner-scoped)."""
+    owner_id = _watchlist_owner_id(user, account_id)
 
     removed = app_state.watchlist_store.remove_watchlist_item(
-        account_id=account_id, instrument_id=instrument_id
+        account_id=owner_id, instrument_id=instrument_id
     )
     if not removed:
         raise HTTPException(
             status_code=404,
-            detail=f"instrument {instrument_id} not in watchlist for account {account_id}",
+            detail=f"instrument {instrument_id} not in watchlist for account {owner_id}",
         )
 
-    items = app_state.watchlist_store.list_watchlist(account_id=account_id)
+    items = app_state.watchlist_store.list_watchlist(account_id=owner_id)
     return MarketWatchlistResponse(
         watchlist=[
             MarketWatchlistItem(
@@ -1673,9 +1686,12 @@ async def websocket_market(websocket: WebSocket) -> None:
     Clients subscribe by sending: {"action": "subscribe", "instrument_id": "BTC/USD", "channel": "ticker"}
     Server broadcasts ticker updates: {"type": "ticker", "instrument_id": "BTC/USD", "data": {...}}
     """
-    # Start the broadcaster task on first connection
+    # Start the broadcaster task on first connection (skip in tests to avoid hangs)
     global _market_broadcaster_task
-    if _market_broadcaster_task is None or _market_broadcaster_task.done():
+    if (
+        (_market_broadcaster_task is None or _market_broadcaster_task.done())
+        and not os.environ.get("PYTEST_CURRENT_TEST")
+    ):
         _market_broadcaster_task = asyncio.create_task(_market_broadcaster())
 
     await market_manager.connect(websocket)

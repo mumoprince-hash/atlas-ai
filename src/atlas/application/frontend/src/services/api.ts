@@ -99,7 +99,7 @@ export const api = {
   listCycles: (sessionId: string) =>
     apiRequest<CycleResponse[]>(`/sessions/${sessionId}/cycles`),
   runCycle: (sessionId: string, symbol: string) =>
-    apiRequest<CycleResponse>(`/sessions/${sessionId}/cycles/${symbol}`, {
+    apiRequest<CycleResponse>(`/sessions/${encodeURIComponent(sessionId)}/cycles?symbol=${encodeURIComponent(symbol)}`, {
       method: "POST",
     }),
   stopSession: (sessionId: string) =>
