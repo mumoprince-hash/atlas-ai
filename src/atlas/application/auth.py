@@ -43,7 +43,7 @@ def supabase_auth_enabled() -> bool:
     return bool(_supabase_url() and _supabase_anon_key())
 
 
-PUBLIC_PATHS = {"/health", "/docs", "/openapi.json", "/redoc"}
+PUBLIC_PATHS = {"/", "/health", "/docs", "/openapi.json", "/redoc", "/favicon.ico"}
 
 
 async def get_current_user(
@@ -59,7 +59,25 @@ async def get_current_user(
         return None
 
     path = request.url.path
-    if path in PUBLIC_PATHS or path.startswith("/health/") or path.startswith("/ws"):
+    if (
+        path in PUBLIC_PATHS
+        or path.startswith("/health/")
+        or path.startswith("/ws")
+        or path.startswith("/assets/")
+    ):
+        return None
+
+    # Allow common static asset extensions served from root.
+    last_seg = path.rsplit("/", 1)[-1]
+    if "." in last_seg:
+        return None
+
+    # Allow SPA/frontend navigations so login/app pages can load.
+    # API calls from the frontend use JSON/fetch and do not accept text/html.
+    # Sensitive endpoints still require auth even for browser navigations.
+    accept = (request.headers.get("accept") or "").lower()
+    sensitive = path.startswith("/market/kraken")
+    if "text/html" in accept and not sensitive:
         return None
 
     if not authorization or not authorization.lower().startswith("bearer "):
