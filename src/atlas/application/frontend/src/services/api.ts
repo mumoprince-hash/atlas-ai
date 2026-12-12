@@ -598,4 +598,13 @@ export const api = {
       `/journal/${encodeURIComponent(entryId)}`,
       { method: "DELETE" }
     ),
+
+  getMarketSessions: () =>
+    apiRequest<Array<{
+      name: string;
+      timezone: string;
+      state: string;
+      open_utc: string | null;
+      close_utc: string | null;
+    }>>("/market/sessions"),
 };

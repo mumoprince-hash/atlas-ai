@@ -87,10 +87,13 @@ export function InteractiveChart({ candles, symbol, indicators, onToggleIndicato
   }, [symbol]);
 
   // Persist drawings to the backend whenever they change.
+  // Only upsert drawings that already have a server-assigned ID (not client-generated
+  // IDs starting with "draw_"). New drawings are created immediately in handleSvgMouseDown.
   useEffect(() => {
     (async () => {
       try {
         for (const d of drawings) {
+          if (d.id.startsWith("draw_")) continue; // client-generated, will be created via POST in handleSvgMouseDown
           await api.upsertDrawing(symbol, d.id, d.type, d.points, d.color);
         }
       } catch {
@@ -311,9 +314,13 @@ export function InteractiveChart({ candles, symbol, indicators, onToggleIndicato
     }
 
     if (mode === "horizontal") {
-      const id = `draw_${Date.now()}`;
-      const d: Drawing = { id, type: "horizontal", points: [{ t, p }], color: drawingColor, createdAt: new Date().toISOString() };
-      setDrawings((prev) => [...prev, d]);
+      try {
+        const res = await api.upsertDrawing(symbol, null, "horizontal", [{ t, p }], drawingColor);
+        const d: Drawing = { id: res.drawing_id, type: "horizontal", points: [{ t, p }], color: drawingColor, createdAt: res.created_at };
+        setDrawings((prev) => [...prev, d]);
+      } catch {
+        // ignore backend errors
+      }
       setMode("drag");
       return;
     }
@@ -323,8 +330,13 @@ export function InteractiveChart({ candles, symbol, indicators, onToggleIndicato
       const d: Drawing = { id, type: mode as Drawing["type"], points: [{ t, p }], color: drawingColor, createdAt: new Date().toISOString() };
       setActiveDrawing(d);
     } else {
-      const next = { ...activeDrawing, points: [...activeDrawing.points, { t, p }] };
-      setDrawings((prev) => prev.map((d) => (d.id === activeDrawing.id ? next : d)));
+      try {
+        const res = await api.upsertDrawing(symbol, null, activeDrawing.type, [...activeDrawing.points, { t, p }], activeDrawing.color);
+        const newDrawing: Drawing = { id: res.drawing_id, type: activeDrawing.type, points: [...activeDrawing.points, { t, p }], color: activeDrawing.color, createdAt: res.created_at };
+        setDrawings((prev) => [...prev, newDrawing]);
+      } catch {
+        // ignore backend errors
+      }
       setActiveDrawing(null);
       setMode("drag");
     }
