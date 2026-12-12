@@ -267,7 +267,7 @@ class ForexProvider:
                         is_complete=True,
                     )
                 )
-            except Exception as e:  # noqa: BLE001
+            except Exception as e:
                 raise ProviderError(f"invalid forex candle data: {e}", kind=ProviderErrorKind.INVALID_RESPONSE, provider=self.provider_name, retryable=False) from e
             prev_close = close
         rows.sort(key=lambda c: c.open_time)

@@ -17,7 +17,6 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-
 DEFAULT_MARKETS = ["forex"]
 DEFAULT_INSTRUMENTS = ["EUR/USD", "GBP/USD", "USD/JPY", "USD/CHF", "AUD/USD", "USD/CAD", "NZD/USD"]
 DEFAULT_TIMEFRAMES = ["1m", "5m", "15m", "1h", "4h", "1d"]
@@ -44,7 +43,7 @@ class TraderProfile:
         return d
 
     @staticmethod
-    def from_row(row: sqlite3.Row) -> "TraderProfile":
+    def from_row(row: sqlite3.Row) -> TraderProfile:
         return TraderProfile(
             user_id=row["user_id"],
             primary_market=row["primary_market"],

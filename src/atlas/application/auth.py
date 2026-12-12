@@ -15,7 +15,7 @@ from urllib.error import HTTPError, URLError
 from urllib.request import Request as UrlRequest
 from urllib.request import urlopen
 
-from fastapi import Header, HTTPException, Request
+from fastapi import Header, HTTPException
 from starlette.requests import HTTPConnection
 
 
@@ -69,10 +69,7 @@ async def get_current_user(
 
     path = request.url.path
     if (
-        path in PUBLIC_PATHS
-        or path.startswith("/health/")
-        or path.startswith("/ws")
-        or path.startswith("/assets/")
+        path in PUBLIC_PATHS or path.startswith(("/health/", "/ws", "/assets/"))
     ):
         return None
 
