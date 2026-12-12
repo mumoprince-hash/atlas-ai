@@ -489,4 +489,113 @@ export const api = {
       method: "PUT",
       body: JSON.stringify(payload),
     }),
+
+  // Trade Journal
+  listJournalEntries: (params?: {
+    instrument_id?: string;
+    side?: string;
+    limit?: number;
+  }) => {
+    const qs = new URLSearchParams();
+    if (params?.instrument_id) qs.set("instrument_id", params.instrument_id);
+    if (params?.side) qs.set("side", params.side);
+    if (params?.limit !== undefined) qs.set("limit", String(params.limit));
+    const q = qs.toString();
+    return apiRequest<Array<{
+      entry_id: string;
+      owner_id: string;
+      instrument_id: string;
+      symbol: string;
+      side: string;
+      entry_price: number;
+      exit_price: number | null;
+      quantity: number;
+      pnl: number | null;
+      entry_time: string;
+      exit_time: string | null;
+      emotion: string | null;
+      rating: number | null;
+      notes: string | null;
+      tags: string | null;
+      created_at: string;
+      updated_at: string;
+    }>>(`/journal${q ? "?" + q : ""}`);
+  },
+  createJournalEntry: (payload: {
+    instrument_id: string;
+    symbol: string;
+    side: "buy" | "sell";
+    entry_price: number;
+    quantity: number;
+    entry_time: string;
+    exit_price?: number;
+    exit_time?: string;
+    emotion?: string;
+    rating?: number;
+    notes?: string;
+    tags?: string;
+  }) =>
+    apiRequest<{
+      entry_id: string;
+      owner_id: string;
+      instrument_id: string;
+      symbol: string;
+      side: string;
+      entry_price: number;
+      exit_price: number | null;
+      quantity: number;
+      pnl: number | null;
+      entry_time: string;
+      exit_time: string | null;
+      emotion: string | null;
+      rating: number | null;
+      notes: string | null;
+      tags: string | null;
+      created_at: string;
+      updated_at: string;
+    }>("/journal", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+  updateJournalEntry: (entryId: string, payload: {
+    instrument_id?: string;
+    symbol?: string;
+    side?: "buy" | "sell";
+    entry_price?: number;
+    quantity?: number;
+    entry_time?: string;
+    exit_price?: number;
+    exit_time?: string;
+    emotion?: string;
+    rating?: number;
+    notes?: string;
+    tags?: string;
+  }) =>
+    apiRequest<{
+      entry_id: string;
+      owner_id: string;
+      instrument_id: string;
+      symbol: string;
+      side: string;
+      entry_price: number;
+      exit_price: number | null;
+      quantity: number;
+      pnl: number | null;
+      entry_time: string;
+      exit_time: string | null;
+      emotion: string | null;
+      rating: number | null;
+      notes: string | null;
+      tags: string | null;
+      created_at: string;
+      updated_at: string;
+    }>(`/journal/${encodeURIComponent(entryId)}`, {
+      method: "PUT",
+      body: JSON.stringify(payload),
+    }),
+  deleteJournalEntry: (entryId: string) =>
+    apiRequest<{ deleted: boolean; entry_id: string }>(
+      `/journal/${encodeURIComponent(entryId)}`,
+      { method: "DELETE" }
+    ),
 };

@@ -51,6 +51,7 @@ from atlas.application.trader_profile import TraderProfileStore
 from atlas.application.drawing_store import DrawingStore
 from atlas.application.economic_calendar import EconomicCalendarStore
 from atlas.application.alert_store import AlertStore
+from atlas.application.trade_journal import TradeJournalStore
 from atlas.config import read_dotenv
 from atlas.data.ingestion import MarketDataService
 from atlas.execution.store import ExecutionStore, ExecutionStoreError
@@ -141,6 +142,8 @@ class AppState:
         self.economic_calendar_store = EconomicCalendarStore(DATA_DIR / "market_data" / "economic_calendar.db")
         # M4.7: price alerts - durable per-user price trigger alerts
         self.alert_store = AlertStore(DATA_DIR / "market_data" / "alerts.db")
+        # M4.8: trade journal - per-user trade reflection journal
+        self.trade_journal_store = TradeJournalStore(DATA_DIR / "market_data" / "trade_journal.db")
 
         self.orchestrator = OrchestratorService(
             store=self.orchestration_store,
@@ -2645,6 +2648,146 @@ async def check_alerts(user: AuthenticatedUser | None = Depends(get_current_user
                 newly_triggered.append(PriceAlertResponse(**updated.to_dict()))
 
     return newly_triggered
+
+
+# ---------------------------------------------------------------------------
+# Trade journal (M4.8)
+# ---------------------------------------------------------------------------
+
+class TradeJournalEntryCreate(BaseModel):
+    instrument_id: str
+    symbol: str
+    side: str  # "buy" or "sell"
+    entry_price: float
+    quantity: float
+    entry_time: str  # ISO8601 UTC
+    exit_price: float | None = None
+    exit_time: str | None = None
+    emotion: str | None = None  # "fearful", "confident", "greedy", "neutral", "anxious"
+    rating: int | None = None  # 1-5
+    notes: str | None = None
+    tags: str | None = None
+
+
+class TradeJournalEntryUpdate(BaseModel):
+    instrument_id: str | None = None
+    symbol: str | None = None
+    side: str | None = None
+    entry_price: float | None = None
+    quantity: float | None = None
+    entry_time: str | None = None
+    exit_price: float | None = None
+    exit_time: str | None = None
+    emotion: str | None = None
+    rating: int | None = None
+    notes: str | None = None
+    tags: str | None = None
+
+
+class TradeJournalEntryResponse(BaseModel):
+    entry_id: str
+    owner_id: str
+    instrument_id: str
+    symbol: str
+    side: str
+    entry_price: float
+    exit_price: float | None
+    quantity: float
+    pnl: float | None
+    entry_time: str
+    exit_time: str | None
+    emotion: str | None
+    rating: int | None
+    notes: str | None
+    tags: str | None
+    created_at: str
+    updated_at: str
+
+
+def _journal_owner_id(user: AuthenticatedUser | None) -> str:
+    if user is not None:
+        return user.id
+    return "default"
+
+
+@app.get("/journal", response_model=list[TradeJournalEntryResponse])
+async def list_journal_entries(
+    instrument_id: str | None = None,
+    side: str | None = None,
+    limit: int = 100,
+    user: AuthenticatedUser | None = Depends(get_current_user),
+) -> list[TradeJournalEntryResponse]:
+    """List trade journal entries for the current user."""
+    owner_id = _journal_owner_id(user)
+    entries = app_state.trade_journal_store.get_entries(
+        owner_id, instrument_id=instrument_id, side=side, limit=limit
+    )
+    return [TradeJournalEntryResponse(**e.to_dict()) for e in entries]
+
+
+@app.post("/journal", response_model=TradeJournalEntryResponse)
+async def create_journal_entry(
+    request: TradeJournalEntryCreate,
+    user: AuthenticatedUser | None = Depends(get_current_user),
+) -> TradeJournalEntryResponse:
+    """Create a new trade journal entry."""
+    owner_id = _journal_owner_id(user)
+    entry = app_state.trade_journal_store.create_entry(
+        owner_id=owner_id,
+        instrument_id=request.instrument_id,
+        symbol=request.symbol,
+        side=request.side,
+        entry_price=request.entry_price,
+        quantity=request.quantity,
+        entry_time=request.entry_time,
+        exit_price=request.exit_price,
+        exit_time=request.exit_time,
+        emotion=request.emotion,
+        rating=request.rating,
+        notes=request.notes,
+        tags=request.tags,
+    )
+    return TradeJournalEntryResponse(**entry.to_dict())
+
+
+@app.put("/journal/{entry_id}", response_model=TradeJournalEntryResponse)
+async def update_journal_entry(
+    entry_id: str,
+    request: TradeJournalEntryUpdate,
+    user: AuthenticatedUser | None = Depends(get_current_user),
+) -> TradeJournalEntryResponse:
+    """Update an existing trade journal entry."""
+    owner_id = _journal_owner_id(user)
+    entry = app_state.trade_journal_store.update_entry(
+        entry_id=entry_id,
+        owner_id=owner_id,
+        instrument_id=request.instrument_id,
+        symbol=request.symbol,
+        side=request.side,
+        entry_price=request.entry_price,
+        quantity=request.quantity,
+        entry_time=request.entry_time,
+        exit_price=request.exit_price,
+        exit_time=request.exit_time,
+        emotion=request.emotion,
+        rating=request.rating,
+        notes=request.notes,
+        tags=request.tags,
+    )
+    return TradeJournalEntryResponse(**entry.to_dict())
+
+
+@app.delete("/journal/{entry_id}", response_model=dict[str, Any])
+async def delete_journal_entry(
+    entry_id: str,
+    user: AuthenticatedUser | None = Depends(get_current_user),
+) -> dict[str, Any]:
+    """Delete a trade journal entry."""
+    owner_id = _journal_owner_id(user)
+    deleted = app_state.trade_journal_store.delete_entry(entry_id, owner_id)
+    if not deleted:
+        raise HTTPException(status_code=404, detail=f"entry not found or not owned: {entry_id}")
+    return {"deleted": True, "entry_id": entry_id}
 
 
 # ---------------------------------------------------------------------------
