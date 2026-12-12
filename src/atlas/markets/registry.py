@@ -22,10 +22,15 @@ class Instrument:
 
 
 INSTRUMENTS: tuple[Instrument, ...] = (
-    # Forex and precious metals
-    Instrument("EUR/USD", "yahoo", "EURUSD=X", "forex", "Euro / US dollar"),
-    Instrument("GBP/USD", "yahoo", "GBPUSD=X", "forex", "British pound / US dollar"),
-    Instrument("USD/JPY", "yahoo", "JPY=X", "forex", "US dollar / Japanese yen"),
+    # Forex (served by Frankfurter.app ECB reference rates)
+    Instrument("EUR/USD", "frankfurter", "EUR/USD", "forex", "Euro / US dollar"),
+    Instrument("GBP/USD", "frankfurter", "GBP/USD", "forex", "British pound / US dollar"),
+    Instrument("USD/JPY", "frankfurter", "USD/JPY", "forex", "US dollar / Japanese yen"),
+    Instrument("USD/CHF", "frankfurter", "USD/CHF", "forex", "US dollar / Swiss franc"),
+    Instrument("AUD/USD", "frankfurter", "AUD/USD", "forex", "Australian dollar / US dollar"),
+    Instrument("USD/CAD", "frankfurter", "USD/CAD", "forex", "US dollar / Canadian dollar"),
+    Instrument("NZD/USD", "frankfurter", "NZD/USD", "forex", "New Zealand dollar / US dollar"),
+    # Precious metals
     Instrument("XAU/USD", "yahoo", "GC=F", "metals", "Gold futures (spot XAU proxy)"),
     Instrument("XAG/USD", "yahoo", "SI=F", "metals", "Silver futures (spot XAG proxy)"),
     # Cryptocurrencies

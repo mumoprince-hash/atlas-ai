@@ -45,6 +45,7 @@ from atlas.ledger.service import LedgerService
 from atlas.ledger.store import LedgerStore
 from atlas.market_data.providers.coinbase import CoinbaseExchangeAdapter
 from atlas.market_data.providers.coinbase_ws import CoinbaseWebSocketAdapter
+from atlas.market_data.providers.forex import ForexProvider
 from atlas.market_data.providers.registry import ProviderRegistry
 from atlas.market_data.storage import InMemoryCandleStore
 from atlas.market_data.watchlist_store import WatchlistStore
@@ -105,9 +106,14 @@ class AppState:
         self.coinbase_adapter = CoinbaseExchangeAdapter()
         # M4.6: Coinbase WebSocket provider for live streaming
         self.coinbase_ws_adapter = CoinbaseWebSocketAdapter()
+        # M4.7: Forex public market-data provider (Frankfurter.app ECB rates, daily reference rates, no auth)
+        self.forex_adapter = ForexProvider()
         self.provider_registry = ProviderRegistry()
         self.provider_registry.register(self.coinbase_adapter, name="coinbase")
-        self.market_data = MarketDataService(adapters={"coinbase": self.coinbase_adapter})
+        self.provider_registry.register(self.forex_adapter, name="frankfurter")
+        self.market_data = MarketDataService(
+            adapters={"coinbase": self.coinbase_adapter, "frankfurter": self.forex_adapter}
+        )
         self.intelligence = IntelligenceOrchestrator()
         self.watchdog = Watchdog(orchestration_service=None)
 
