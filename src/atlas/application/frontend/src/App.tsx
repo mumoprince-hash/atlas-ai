@@ -9,6 +9,7 @@ import { CommandCenterPage } from "./pages/CommandCenterPage";
 import { MarketObservatoryPage } from "./pages/MarketObservatoryPage";
 import { AiIntelligencePage } from "./pages/AiIntelligencePage";
 import { OpportunityScannerPage } from "./pages/OpportunityScannerPage";
+import { TraderProfilePage } from "./pages/TraderProfilePage";
 import { ResearchLabPage } from "./pages/ResearchLabPage";
 import { PortfolioPage } from "./pages/PortfolioPage";
 import { RiskCommandPage } from "./pages/RiskCommandPage";
@@ -38,6 +39,7 @@ function AppShell() {
                     <Route path="/market" element={<MarketObservatoryPage />} />
                     <Route path="/ai" element={<AiIntelligencePage />} />
                     <Route path="/opportunities" element={<OpportunityScannerPage />} />
+                    <Route path="/profile" element={<TraderProfilePage />} />
                     <Route path="/research" element={<ResearchLabPage />} />
                     <Route path="/portfolio" element={<PortfolioPage />} />
                     <Route path="/risk" element={<RiskCommandPage />} />

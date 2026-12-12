@@ -50,6 +50,7 @@ from atlas.market_data.providers.forex import ForexProvider
 from atlas.market_data.providers.registry import ProviderRegistry
 from atlas.market_data.storage import InMemoryCandleStore
 from atlas.market_data.watchlist_store import WatchlistStore
+from atlas.application.trader_profile import TraderProfileStore
 
 # M4.5 market data quality imports
 from atlas.orchestration.service import OrchestratorService
@@ -121,6 +122,8 @@ class AppState:
 
         # M4.6: Durable watchlist store (scoped to account_id)
         self.watchlist_store = WatchlistStore(DATA_DIR / "market_data" / "watchlists.db")
+        # M4.8 foundation: durable per-user trader profile (personalization)
+        self.trader_profile_store = TraderProfileStore(DATA_DIR / "trader_profiles.db")
 
         self.orchestrator = OrchestratorService(
             store=self.orchestration_store,
@@ -2158,6 +2161,78 @@ async def market_session(session_name: str) -> dict[str, Any]:
         "close_utc": state.close_utc.isoformat() if state.close_utc else None,
         "now_utc": now.isoformat(),
     }
+
+
+# ---------------------------------------------------------------------------
+# Trader profile / personalization (M4.8 foundation)
+# ---------------------------------------------------------------------------
+
+class TraderProfileRequest(BaseModel):
+    primary_market: str | None = None
+    markets: list[str] | None = None
+    instruments: list[str] | None = None
+    trading_style: str | None = None
+    timeframes: list[str] | None = None
+    sessions: list[str] | None = None
+    notifications: bool | None = None
+
+
+class TraderProfileResponse(BaseModel):
+    user_id: str
+    primary_market: str
+    markets: list[str]
+    instruments: list[str]
+    trading_style: str
+    timeframes: list[str]
+    sessions: list[str]
+    notifications: bool
+    created_at: str
+    updated_at: str
+
+
+def _profile_user_id(user: AuthenticatedUser | None) -> str:
+    if user is not None:
+        return user.id
+    return "default"
+
+
+@app.get("/trader/profile", response_model=TraderProfileResponse)
+async def get_trader_profile(
+    user: AuthenticatedUser | None = Depends(get_current_user),
+) -> TraderProfileResponse:
+    """Get the authenticated trader's personalization profile."""
+    profile = app_state.trader_profile_store.get_or_create(_profile_user_id(user))
+    return TraderProfileResponse(**profile.to_dict())
+
+
+@app.put("/trader/profile", response_model=TraderProfileResponse)
+async def put_trader_profile(
+    request: TraderProfileRequest,
+    user: AuthenticatedUser | None = Depends(get_current_user),
+) -> TraderProfileResponse:
+    """Update the authenticated trader's personalization profile.
+
+    Preferences shape the Home, Observatory and Scanner views but never
+    override RiskGate or execution rules.
+    """
+    changes: dict[str, Any] = {}
+    if request.primary_market is not None:
+        changes["primary_market"] = request.primary_market
+    if request.markets is not None:
+        changes["markets"] = request.markets
+    if request.instruments is not None:
+        changes["instruments"] = request.instruments
+    if request.trading_style is not None:
+        changes["trading_style"] = request.trading_style
+    if request.timeframes is not None:
+        changes["timeframes"] = request.timeframes
+    if request.sessions is not None:
+        changes["sessions"] = request.sessions
+    if request.notifications is not None:
+        changes["notifications"] = request.notifications
+
+    profile = app_state.trader_profile_store.update(_profile_user_id(user), **changes)
+    return TraderProfileResponse(**profile.to_dict())
 
 
 # ---------------------------------------------------------------------------

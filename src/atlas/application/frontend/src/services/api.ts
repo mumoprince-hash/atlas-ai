@@ -215,4 +215,43 @@ export const api = {
       freshness_window_seconds: number;
       generated_at: string;
     }>("/intelligence/opportunities"),
+
+  getTraderProfile: () =>
+    apiRequest<{
+      user_id: string;
+      primary_market: string;
+      markets: string[];
+      instruments: string[];
+      trading_style: string;
+      timeframes: string[];
+      sessions: string[];
+      notifications: boolean;
+      created_at: string;
+      updated_at: string;
+    }>("/trader/profile"),
+
+  updateTraderProfile: (payload: {
+    primary_market?: string;
+    markets?: string[];
+    instruments?: string[];
+    trading_style?: string;
+    timeframes?: string[];
+    sessions?: string[];
+    notifications?: boolean;
+  }) =>
+    apiRequest<{
+      user_id: string;
+      primary_market: string;
+      markets: string[];
+      instruments: string[];
+      trading_style: string;
+      timeframes: string[];
+      sessions: string[];
+      notifications: boolean;
+      created_at: string;
+      updated_at: string;
+    }>("/trader/profile", {
+      method: "PUT",
+      body: JSON.stringify(payload),
+    }),
 };
