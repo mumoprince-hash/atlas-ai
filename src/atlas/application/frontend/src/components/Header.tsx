@@ -2,6 +2,7 @@
 import { useEffect, useMemo, useState } from "react";
 import { useLocation, NavLink } from "react-router-dom";
 import { Bell, RefreshCw, Search, Shield, Menu, X, Wifi, WifiOff, Clock, Sun, Moon, LogOut } from "lucide-react";
+import { UserAccount } from "./UserAccount";
 import { useAppState } from "../store";
 import { useAuth } from "../contexts/AuthContext";
 import { cn } from "../lib/utils";
@@ -162,10 +163,12 @@ export function Header() {
               <span className="absolute right-2 top-2 h-1.5 w-1.5 rounded-full bg-electric-blue" />
             </button>
 
-            <div className="hidden h-9 items-center gap-2 rounded-xl border border-white/[0.06] bg-white/[0.02] px-3 md:flex" title={displayEmail}>
-              <div className="flex h-6 w-6 items-center justify-center rounded-full bg-gradient-to-br from-electric-blue/70 to-blue-600 text-[10px] font-semibold text-white">{initials}</div>
-              <span className="max-w-[140px] truncate text-sm text-slate-200">{displayName}</span>
-            </div>
+            <UserAccount
+              initials={initials}
+              displayName={displayName}
+              displayEmail={displayEmail}
+              onSignOut={() => void signOut()}
+            />
 
             <button
               onClick={() => void signOut()}
