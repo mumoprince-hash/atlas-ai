@@ -49,6 +49,7 @@ from atlas.application.analysis_scheduler import AnalysisScheduler
 from atlas.application.auth import AuthenticatedUser, get_current_user
 from atlas.application.trader_profile import TraderProfileStore
 from atlas.application.drawing_store import DrawingStore
+from atlas.application.economic_calendar import EconomicCalendarStore
 from atlas.config import read_dotenv
 from atlas.data.ingestion import MarketDataService
 from atlas.execution.store import ExecutionStore, ExecutionStoreError
@@ -134,6 +135,9 @@ class AppState:
         self.trader_profile_store = TraderProfileStore(DATA_DIR / "trader_profiles.db")
         # M4.6+: durable chart drawing persistence (per owner/instrument)
         self.drawing_store = DrawingStore(DATA_DIR / "market_data" / "drawings.db")
+        # M4.7: economic calendar (Forex sessions) - honest empty until a paid
+        # news/calendar feed is wired.
+        self.economic_calendar_store = EconomicCalendarStore(DATA_DIR / "market_data" / "economic_calendar.db")
 
         self.orchestrator = OrchestratorService(
             store=self.orchestration_store,
@@ -2386,6 +2390,120 @@ async def clear_drawings(
     owner_id = _drawing_owner_id(user)
     count = app_state.drawing_store.delete_all_for_instrument(owner_id, instrument_id)
     return {"deleted": count, "instrument_id": instrument_id}
+
+
+# ---------------------------------------------------------------------------
+# Economic calendar / news events (M4.7)
+# ---------------------------------------------------------------------------
+
+class EconomicEventCreate(BaseModel):
+    currency: str
+    name: str
+    event_time: str  # ISO8601 UTC
+    importance: str = "medium"  # low | medium | high
+    forecast: str | None = None
+    previous: str | None = None
+    actual: str | None = None
+    source: str | None = None
+
+
+class EconomicEventUpdate(BaseModel):
+    currency: str | None = None
+    name: str | None = None
+    event_time: str | None = None
+    importance: str | None = None
+    forecast: str | None = None
+    previous: str | None = None
+    actual: str | None = None
+    source: str | None = None
+
+
+class EconomicEventResponse(BaseModel):
+    event_id: str
+    currency: str
+    name: str
+    event_time: str
+    importance: str
+    forecast: str | None
+    previous: str | None
+    actual: str | None
+    source: str | None
+
+
+@app.get("/economic-calendar/events", response_model=list[EconomicEventResponse])
+async def list_economic_events(
+    currency: str | None = None,
+    start: str | None = None,
+    end: str | None = None,
+    importance: str | None = None,
+    limit: int = 100,
+) -> list[EconomicEventResponse]:
+    """List scheduled economic events.
+
+    Honest about data availability: returns whatever is stored. If no paid
+    news/calendar feed is wired, the list is empty (no fabricated events).
+    """
+    start_dt = datetime.fromisoformat(start) if start else None
+    end_dt = datetime.fromisoformat(end) if end else None
+    events = app_state.economic_calendar_store.list_events(
+        currency=currency, start=start_dt, end=end_dt, importance=importance, limit=limit
+    )
+    return [EconomicEventResponse(**e.to_dict()) for e in events]
+
+
+@app.post("/economic-calendar/events", response_model=EconomicEventResponse)
+async def create_economic_event(request: EconomicEventCreate) -> EconomicEventResponse:
+    """Create (or upsert) a scheduled economic event."""
+    event = app_state.economic_calendar_store.upsert_event(
+        currency=request.currency,
+        name=request.name,
+        event_time=request.event_time,
+        importance=request.importance,
+        forecast=request.forecast,
+        previous=request.previous,
+        actual=request.actual,
+        source=request.source,
+    )
+    return EconomicEventResponse(**event.to_dict())
+
+
+@app.put("/economic-calendar/events/{event_id}", response_model=EconomicEventResponse)
+async def update_economic_event(
+    event_id: str,
+    request: EconomicEventUpdate,
+) -> EconomicEventResponse:
+    """Update an existing economic event (e.g. fill in 'actual' after release)."""
+    existing = app_state.economic_calendar_store.get_event(event_id)
+    if existing is None:
+        raise HTTPException(status_code=404, detail=f"event not found: {event_id}")
+    event = app_state.economic_calendar_store.upsert_event(
+        event_id=event_id,
+        currency=request.currency if request.currency is not None else existing.currency,
+        name=request.name if request.name is not None else existing.name,
+        event_time=request.event_time if request.event_time is not None else existing.event_time.isoformat(),
+        importance=request.importance if request.importance is not None else existing.importance,
+        forecast=request.forecast if request.forecast is not None else existing.forecast,
+        previous=request.previous if request.previous is not None else existing.previous,
+        actual=request.actual if request.actual is not None else existing.actual,
+        source=request.source if request.source is not None else existing.source,
+    )
+    return EconomicEventResponse(**event.to_dict())
+
+
+@app.delete("/economic-calendar/events/{event_id}", response_model=dict[str, Any])
+async def delete_economic_event(event_id: str) -> dict[str, Any]:
+    """Delete a scheduled economic event."""
+    deleted = app_state.economic_calendar_store.delete_event(event_id)
+    if not deleted:
+        raise HTTPException(status_code=404, detail=f"event not found: {event_id}")
+    return {"deleted": True, "event_id": event_id}
+
+
+@app.get("/economic-calendar/currencies", response_model=list[str])
+async def economic_calendar_currencies() -> list[str]:
+    """Return currencies that have at least one scheduled event."""
+    events = app_state.economic_calendar_store.list_events(limit=1000)
+    return sorted({e.currency for e in events})
 
 
 # ---------------------------------------------------------------------------

@@ -197,6 +197,92 @@ export const api = {
       { method: "DELETE" }
     ),
 
+  // Economic calendar
+  listEconomicEvents: (params?: {
+    currency?: string;
+    start?: string;
+    end?: string;
+    importance?: string;
+    limit?: number;
+  }) => {
+    const qs = new URLSearchParams();
+    if (params?.currency) qs.set("currency", params.currency);
+    if (params?.start) qs.set("start", params.start);
+    if (params?.end) qs.set("end", params.end);
+    if (params?.importance) qs.set("importance", params.importance);
+    if (params?.limit !== undefined) qs.set("limit", String(params.limit));
+    const q = qs.toString();
+    return apiRequest<Array<{
+      event_id: string;
+      currency: string;
+      name: string;
+      event_time: string;
+      importance: string;
+      forecast: string | null;
+      previous: string | null;
+      actual: string | null;
+      source: string | null;
+      created_at: string;
+    }>>(`/economic-calendar/events${q ? "?" + q : ""}`);
+  },
+  createEconomicEvent: (payload: {
+    currency: string;
+    name: string;
+    event_time: string;
+    importance?: string;
+    forecast?: string;
+    previous?: string;
+    actual?: string;
+    source?: string;
+  }) =>
+    apiRequest<{
+      event_id: string;
+      currency: string;
+      name: string;
+      event_time: string;
+      importance: string;
+      forecast: string | null;
+      previous: string | null;
+      actual: string | null;
+      source: string | null;
+      created_at: string;
+    }>("/economic-calendar/events", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+  updateEconomicEvent: (eventId: string, payload: {
+    currency?: string;
+    name?: string;
+    event_time?: string;
+    importance?: string;
+    forecast?: string;
+    previous?: string;
+    actual?: string;
+    source?: string;
+  }) =>
+    apiRequest<{
+      event_id: string;
+      currency: string;
+      name: string;
+      event_time: string;
+      importance: string;
+      forecast: string | null;
+      previous: string | null;
+      actual: string | null;
+      source: string | null;
+      created_at: string;
+    }>(`/economic-calendar/events/${encodeURIComponent(eventId)}`, {
+      method: "PUT",
+      body: JSON.stringify(payload),
+    }),
+  deleteEconomicEvent: (eventId: string) =>
+    apiRequest<{ deleted: boolean; event_id: string }>(
+      `/economic-calendar/events/${encodeURIComponent(eventId)}`,
+      { method: "DELETE" }
+    ),
+  listEconomicCurrencies: () =>
+    apiRequest<Array<string>>("/economic-calendar/currencies"),
+
   // Risk
   getRiskReport: (accountId: string) =>
     apiRequest<RiskReportResponse>(`/risk/${accountId}/report`),

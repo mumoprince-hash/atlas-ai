@@ -2,7 +2,7 @@
 import { useState } from "react";
 import { NavLink } from "react-router-dom";
 import {
-  LayoutDashboard, LineChart, BrainCircuit, Target, User, FlaskConical, Briefcase,
+  LayoutDashboard, LineChart, BrainCircuit, Target, User, Calendar, FlaskConical, Briefcase,
   Shield, ArrowLeftRight, Activity, Server, Database, FileText, Settings,
   PanelLeftClose, PanelLeftOpen, Radio,
 } from "lucide-react";
@@ -15,6 +15,7 @@ const NAV_ITEMS = [
   { label: "AI Intelligence", icon: BrainCircuit, path: "/ai" },
   { label: "Opportunity Scanner", icon: Target, path: "/opportunities" },
   { label: "Trader Profile", icon: User, path: "/profile" },
+  { label: "Economic Calendar", icon: Calendar, path: "/calendar" },
   { label: "Research Laboratory", icon: FlaskConical, path: "/research" },
   { label: "Portfolio & Positions", icon: Briefcase, path: "/portfolio" },
   { label: "Risk Command Center", icon: Shield, path: "/risk" },
