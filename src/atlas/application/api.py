@@ -1786,16 +1786,19 @@ async def websocket_market(websocket: WebSocket) -> None:
                         continue
                     subscribed_instruments.add(instrument_id)
                     market_manager.subscribe(websocket, instrument_id)
-                    # Ensure the adapter is subscribed to this instrument
-                    from atlas.market_data.interfaces import StreamSubscription
+                    # Ensure the adapter is subscribed to this instrument.
+                    # Skip the live WS adapter in tests (no network); the local
+                    # subscription is still recorded and acknowledged.
+                    if not os.environ.get("PYTEST_CURRENT_TEST"):
+                        from atlas.market_data.interfaces import StreamSubscription
 
-                    await app_state.coinbase_ws_adapter.subscribe(
-                        StreamSubscription(
-                            subscription_id=instrument_id,
-                            instrument_ids=(instrument_id,),
-                            channel=channel,
+                        await app_state.coinbase_ws_adapter.subscribe(
+                            StreamSubscription(
+                                subscription_id=instrument_id,
+                                instrument_ids=(instrument_id,),
+                                channel=channel,
+                            )
                         )
-                    )
                     await websocket.send_text(
                         json.dumps(
                             {
@@ -1821,15 +1824,17 @@ async def websocket_market(websocket: WebSocket) -> None:
                 if instrument_id:
                     subscribed_instruments.discard(instrument_id)
                     market_manager.unsubscribe(websocket, instrument_id)
-                    from atlas.market_data.interfaces import StreamSubscription
+                    # Skip the live WS adapter in tests (no network).
+                    if not os.environ.get("PYTEST_CURRENT_TEST"):
+                        from atlas.market_data.interfaces import StreamSubscription
 
-                    await app_state.coinbase_ws_adapter.unsubscribe(
-                        StreamSubscription(
-                            subscription_id=instrument_id,
-                            instrument_ids=(instrument_id,),
-                            channel=channel,
+                        await app_state.coinbase_ws_adapter.unsubscribe(
+                            StreamSubscription(
+                                subscription_id=instrument_id,
+                                instrument_ids=(instrument_id,),
+                                channel=channel,
+                            )
                         )
-                    )
                 await websocket.send_text(
                     json.dumps(
                         {
