@@ -2,7 +2,7 @@
 // Real market data from Coinbase public provider via backend API
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { PageHeader, Panel, PanelHeader, Badge } from "../components/ui";
-import { Search, CandlestickChart as CandleIcon, Clock, Shield } from "lucide-react";
+import { Search, CandlestickChart as CandleIcon, Clock, Shield, TrendingUp, TrendingDown, Minus } from "lucide-react";
 import { api } from "../services/api";
 import { wsService } from "../services/websocket";
 import type { InstrumentSummary, MarketCandle } from "../types";
@@ -21,6 +21,19 @@ const MARKET_CLASSES: { id: string; label: string }[] = [
   { id: "indices", label: "Indices" },
 ];
 
+type Prediction = {
+  prediction_id: string;
+  instrument: string;
+  direction: number | null;
+  predicted_confidence: number | null;
+  predicted_probability: number | null;
+  decision_timestamp: string;
+  horizon_bars: number;
+  model_family: string;
+  model_id: string;
+  status: string;
+};
+
 export function MarketObservatoryPage() {
   const [instruments, setInstruments] = useState<InstrumentSummary[]>([]);
   const [selectedInstrument, setSelectedInstrument] = useState<string | null>(null);
@@ -32,6 +45,7 @@ export function MarketObservatoryPage() {
   const [lastUpdate, setLastUpdate] = useState<string | null>(null);
   const [assetClass, setAssetClass] = useState<string>("all");
   const [indicators, setIndicators] = useState<string[]>([]);
+  const [predictions, setPredictions] = useState<Prediction[]>([]);
 
   const INDICATORS = [
     { id: "sma20", label: "SMA 20", kind: "overlay" as const },
@@ -76,12 +90,13 @@ export function MarketObservatoryPage() {
   useEffect(() => {
     (async () => {
       try {
-        await api.getPredictions(100);
+        const res = await api.getPredictions(100);
+        setPredictions(res.predictions || []);
       } catch {
         // No fake fallback
       }
     })();
-  }, [selectedInstrument]);
+  }, []);
 
   // Connect to market WebSocket on mount
   useEffect(() => {
@@ -146,6 +161,16 @@ export function MarketObservatoryPage() {
   };
 
   const selectedInst = instruments.find((i) => i.canonical_id === selectedInstrument);
+
+  const latestPredictionForInstrument = useMemo(() => {
+    if (!selectedInst || predictions.length === 0) return null;
+    const sym = selectedInst.symbol.toUpperCase();
+    return (
+      predictions.find(
+        (p) => p.instrument.toUpperCase() === sym || p.instrument.toUpperCase() === selectedInst.canonical_id.toUpperCase()
+      ) || null
+    );
+  }, [predictions, selectedInst]);
 
   if (loading && !instruments.length) {
     return (
@@ -261,7 +286,7 @@ export function MarketObservatoryPage() {
 
         <Panel className="lg:col-span-4 p-0">
           <div className="space-y-6 p-6">
-            <SignalPanel symbol={selectedInst?.symbol || null} />
+            <SignalPanel prediction={latestPredictionForInstrument} symbol={selectedInst?.symbol || null} />
 
             <div className="space-y-4">
               <div className="flex items-center justify-between">
@@ -308,17 +333,39 @@ function cn(...classes: (string | boolean | undefined | null)[]): string {
   return classes.filter(Boolean).join(" ");
 }
 
-function SignalPanel({ symbol }: { symbol: string | null }) {
+function SignalPanel({ prediction, symbol }: { prediction: Prediction | null; symbol: string | null }) {
+  const direction = prediction?.direction;
+  const label = direction === 1 ? "BUY / BULLISH" : direction === -1 ? "SELL / BEARISH" : direction === 0 ? "WAIT / NEUTRAL" : "NO SIGNAL";
+  const color = direction === 1 ? "text-emerald-300" : direction === -1 ? "text-red-300" : "text-slate-200";
+  const Icon = direction === 1 ? TrendingUp : direction === -1 ? TrendingDown : Minus;
+  const conf = prediction?.predicted_confidence ?? prediction?.predicted_probability;
+
   return (
     <div className="space-y-3 rounded-xl border border-white/[0.08] bg-white/[0.02] p-4">
       <div className="flex items-center justify-between">
         <h3 className="text-sm font-semibold uppercase tracking-[0.14em] text-muted-foreground">Pre-Trade Signal (Real)</h3>
-        <Badge variant="outline">Ledger-backed</Badge>
+        <Badge variant={direction === 1 ? "success" : direction === -1 ? "destructive" : "outline"}>
+          {prediction ? "Ledger-backed" : "No data"}
+        </Badge>
+      </div>
+      <div className="flex items-center gap-2">
+        <Icon size={18} className={color} />
+        <div className={`text-lg font-semibold ${color}`}>{label}</div>
       </div>
       <div className="text-xs text-muted-foreground">{symbol ? `Instrument: ${symbol}` : "Select an instrument"}</div>
-      <div className="text-xs text-muted-foreground">
-        No real prediction recorded for this instrument yet. Use AI Intelligence → “Run analysis cycle” to generate a real prediction. (No simulated signals.)
-      </div>
+      {prediction ? (
+        <div className="space-y-1 text-xs text-slate-300">
+          <div>Confidence: <span className="mono">{conf != null ? `${(conf * 100).toFixed(1)}%` : "—"}</span> <span className="text-muted-foreground">(model output, not a guarantee)</span></div>
+          <div>Horizon: <span className="mono">{prediction.horizon_bars}</span> bar(s)</div>
+          <div>Model: <span className="text-muted-foreground">{prediction.model_family} / {prediction.model_id}</span></div>
+          <div>Time: <span className="text-muted-foreground">{new Date(prediction.decision_timestamp).toLocaleString()}</span></div>
+          <div>Status: <span className="text-muted-foreground">{prediction.status}</span></div>
+        </div>
+      ) : (
+        <div className="text-xs text-muted-foreground">
+          No real prediction recorded for this instrument yet. Use AI Intelligence → “Run analysis cycle” to generate a real prediction. (No simulated signals.)
+        </div>
+      )}
       <div className="rounded-lg border border-amber-500/20 bg-amber-500/[0.05] px-2 py-1.5 text-[11px] text-amber-200/90">
         Decision support only. Not financial advice. Verify entry/risk before any trade.
       </div>
