@@ -207,4 +207,12 @@ export const api = {
 
   getPredictions: (limit = 20) =>
     apiRequest<{ predictions: any[]; count: number }>(`/intelligence/predictions?limit=${limit}`),
+
+  getOpportunities: () =>
+    apiRequest<{
+      opportunities: any[];
+      count: number;
+      freshness_window_seconds: number;
+      generated_at: string;
+    }>("/intelligence/opportunities"),
 };

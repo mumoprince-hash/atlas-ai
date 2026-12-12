@@ -1977,6 +1977,79 @@ async def list_predictions(limit: int = 20) -> dict[str, Any]:
     }
 
 
+@app.get("/intelligence/opportunities")
+async def list_opportunities() -> dict[str, Any]:
+    """Return the latest real prediction per instrument as ranked opportunities.
+
+    Continuous reassessment: each opportunity is flagged fresh/stale based on
+    decision_timestamp so the scanner never presents outdated signals as current.
+    No synthetic signals are created; instruments without a recorded prediction
+    are omitted (run a cycle to generate one).
+    """
+    try:
+        records = app_state.ledger_store.list_predictions()
+    except Exception:
+        records = []
+    now = datetime.now(UTC)
+    # Latest prediction per instrument.
+    latest_by_instrument: dict[str, Any] = {}
+    for r in records:
+        cur = latest_by_instrument.get(r.instrument)
+        if cur is None or r.decision_timestamp > cur.decision_timestamp:
+            latest_by_instrument[r.instrument] = r
+
+    opportunities = []
+    for instrument, r in latest_by_instrument.items():
+        try:
+            decision_ts = datetime.fromisoformat(r.decision_timestamp)
+            if decision_ts.tzinfo is None:
+                decision_ts = decision_ts.replace(tzinfo=UTC)
+        except Exception:
+            decision_ts = now
+        age_seconds = (now - decision_ts.astimezone(UTC)).total_seconds()
+        fresh = age_seconds <= 24 * 3600  # 24h freshness window for daily signals
+        direction = r.direction
+        label = (
+            "BUY" if direction == 1 else "SELL" if direction == -1 else "WAIT"
+        )
+        conf = r.predicted_confidence if r.predicted_confidence is not None else r.predicted_probability
+        opportunities.append(
+            {
+                "instrument": r.instrument,
+                "asset_class": r.asset_class,
+                "direction": direction,
+                "label": label,
+                "confidence": conf,
+                "horizon_bars": r.horizon_bars,
+                "model_family": r.model_family,
+                "model_id": r.model_id,
+                "status": r.status.value if hasattr(r.status, "value") else str(r.status),
+                "decision_timestamp": r.decision_timestamp,
+                "fresh": fresh,
+                "age_seconds": age_seconds,
+                "prediction_id": r.prediction_id,
+            }
+        )
+
+    # Rank: fresh BUY/SELL by confidence desc, then fresh WAIT, then stale.
+    def rank_key(opp: dict[str, Any]):
+        is_action = 1 if opp["direction"] != 0 else 0
+        return (
+            0 if opp["fresh"] else 1,          # fresh first
+            -is_action,                         # BUY/SELL before WAIT
+            -(opp["confidence"] or 0),          # higher confidence first
+            opp["age_seconds"],                 # more recent first
+        )
+
+    opportunities.sort(key=rank_key)
+    return {
+        "opportunities": opportunities,
+        "count": len(opportunities),
+        "freshness_window_seconds": 24 * 3600,
+        "generated_at": now.isoformat(),
+    }
+
+
 # ---------------------------------------------------------------------------
 # Static file serving for frontend
 # ---------------------------------------------------------------------------
