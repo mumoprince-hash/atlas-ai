@@ -45,6 +45,7 @@ from atlas.ledger.service import LedgerService
 from atlas.ledger.store import LedgerStore
 from atlas.market_data.providers.coinbase import CoinbaseExchangeAdapter
 from atlas.market_data.providers.coinbase_ws import CoinbaseWebSocketAdapter
+from atlas.market_data.calendar import DEFAULT_CALENDAR, MarketSession, is_holiday
 from atlas.market_data.providers.forex import ForexProvider
 from atlas.market_data.providers.registry import ProviderRegistry
 from atlas.market_data.storage import InMemoryCandleStore
@@ -2094,6 +2095,69 @@ async def scheduler_start() -> dict[str, Any]:
 async def scheduler_stop() -> dict[str, Any]:
     """Stop the always-on analysis scheduler."""
     return await analysis_scheduler.stop()
+
+
+# ---------------------------------------------------------------------------
+# Market sessions / calendar (M4.7)
+# ---------------------------------------------------------------------------
+
+@app.get("/market/sessions")
+async def market_sessions() -> dict[str, Any]:
+    """Current Forex regional-session state (Sydney/Tokyo/London/New York).
+
+    Session state is derived from UTC time + DST-aware calendar rules, never
+    from the local computer clock. Overall Forex market is OPEN when any
+    regional session is open (Sunday ~22:00 UTC to Friday ~22:00 UTC, minus
+    holidays).
+    """
+    now = datetime.now(UTC)
+    states = DEFAULT_CALENDAR.all_sessions_state(now)
+    open_sessions = [s for s in states if s.state == MarketSession.OPEN]
+    overlap = {
+        name: s
+        for s in states
+        if s.window.name in {"London", "New York"} and s.state == MarketSession.OPEN
+    }
+    return {
+        "market_open": DEFAULT_CALENDAR.is_market_open(now),
+        "holiday": is_holiday(now),
+        "now_utc": now.isoformat(),
+        "next_open_utc": DEFAULT_CALENDAR.next_open(now).isoformat()
+        if DEFAULT_CALENDAR.next_open(now)
+        else None,
+        "next_close_utc": DEFAULT_CALENDAR.next_close(now).isoformat()
+        if DEFAULT_CALENDAR.next_close(now)
+        else None,
+        "sessions": [
+            {
+                "name": s.window.name,
+                "timezone": s.window.timezone,
+                "state": s.state.value,
+                "open_utc": s.open_utc.isoformat() if s.open_utc else None,
+                "close_utc": s.close_utc.isoformat() if s.close_utc else None,
+            }
+            for s in states
+        ],
+        "london_new_york_overlap": len(overlap) == 2,
+    }
+
+
+@app.get("/market/sessions/{session_name}")
+async def market_session(session_name: str) -> dict[str, Any]:
+    """State of a single regional Forex session."""
+    now = datetime.now(UTC)
+    states = DEFAULT_CALENDAR.all_sessions_state(now)
+    state = next((s for s in states if s.window.name == session_name), None)
+    if state is None:
+        raise HTTPException(status_code=404, detail=f"unknown session {session_name}")
+    return {
+        "name": state.window.name,
+        "timezone": state.window.timezone,
+        "state": state.state.value,
+        "open_utc": state.open_utc.isoformat() if state.open_utc else None,
+        "close_utc": state.close_utc.isoformat() if state.close_utc else None,
+        "now_utc": now.isoformat(),
+    }
 
 
 # ---------------------------------------------------------------------------
