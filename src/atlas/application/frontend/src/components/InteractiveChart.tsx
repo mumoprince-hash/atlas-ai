@@ -1,4 +1,4 @@
-// ATLAS interactive trading chart (real data only).
+// ATLAS interactive trading chart (real data only) + user drawing tools.
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   createChart,
@@ -15,6 +15,20 @@ type CandleLike = { open_time: string; open: string; high: string; low: string; 
 
 type IndicatorSpec = { id: string; label: string; kind: "overlay" | "pane" };
 
+type DrawingPoint = { t: number; p: number }; // unix seconds, price
+
+type XY = { x: number; y: number };
+
+type Drawing = {
+  id: string;
+  type: "trendline" | "horizontal" | "rectangle" | "fibonacci";
+  points: DrawingPoint[];
+  color: string;
+  createdAt: string;
+};
+
+type DrawingMode = "none" | "trendline" | "horizontal" | "rectangle" | "fibonacci" | "drag" | "delete";
+
 export interface InteractiveChartProps {
   candles: CandleLike[];
   symbol: string;
@@ -28,13 +42,38 @@ export function InteractiveChart({ candles, symbol, indicators, onToggleIndicato
   const rsiRef = useRef<HTMLDivElement | null>(null);
   const macdRef = useRef<HTMLDivElement | null>(null);
   const mainChartRef = useRef<IChartApi | null>(null);
-  const rsiChartRef = useRef<IChartApi | null>(null);
-  const macdChartRef = useRef<IChartApi | null>(null);
   const candleRef = useRef<ISeriesApi<"Candlestick"> | null>(null);
   const volumeRef = useRef<ISeriesApi<"Histogram"> | null>(null);
   const overlaysRef = useRef<{ id: string; series: ISeriesApi<"Line"> }[]>([]);
   const [legend, setLegend] = useState<{ t?: string; o?: number; h?: number; l?: number; c?: number; v?: number } | null>(null);
 
+  // ---- drawing state ----
+  const storageKey = useMemo(() => `atlas_drawings_${symbol}`, [symbol]);
+  const [drawings, setDrawings] = useState<Drawing[]>([]);
+  const [mode, setMode] = useState<DrawingMode>("drag");
+  const [drawingColor, setDrawingColor] = useState<string>("#3b82f6");
+  const [activeDrawing, setActiveDrawing] = useState<Drawing | null>(null);
+  const [dragTarget, setDragTarget] = useState<{ drawingId: string; pointIndex: number } | null>(null);
+  const dragStartRef = useRef<{ x: number; y: number } | null>(null);
+
+  useEffect(() => {
+    try {
+      const raw = localStorage.getItem(storageKey);
+      if (raw) setDrawings(JSON.parse(raw));
+    } catch {
+      // ignore
+    }
+  }, [storageKey]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(storageKey, JSON.stringify(drawings));
+    } catch {
+      // ignore
+    }
+  }, [storageKey, drawings]);
+
+  // ---- sorted candle data ----
   const sorted = useMemo(() => {
     return candles
       .map((c) => ({
@@ -49,25 +88,7 @@ export function InteractiveChart({ candles, symbol, indicators, onToggleIndicato
       .sort((a, b) => (a.time as number) - (b.time as number));
   }, [candles]);
 
-  const closes = useMemo(() => sorted.map((c) => c.close), [sorted]);
-  const sma20 = useMemo(() => sma(closes, 20), [closes]);
-  const ema50 = useMemo(() => ema(closes, 50), [closes]);
-  const bb = useMemo(() => bollingerBands(closes, 20, 2), [closes]);
-  const rsi14 = useMemo(() => rsi(closes, 14), [closes]);
-  const md = useMemo(() => macd(closes), [closes]);
-
-  const buildOverlay = useCallback((id: string): { time: UTCTimestamp; value: number }[] => {
-    const arr =
-      id === "sma20" ? sma20 :
-      id === "ema50" ? ema50 :
-      id === "bb20.upper" ? bb.upper :
-      id === "bb20.middle" ? bb.middle :
-      id === "bb20.lower" ? bb.lower :
-      [];
-    return sorted.map((c, i) => ({ time: c.time, value: arr[i] ?? NaN })).filter((d) => !Number.isNaN(d.value));
-  }, [sorted, sma20, ema50, bb]);
-
-  // Main chart
+  // ---- chart setup ----
   useEffect(() => {
     if (!mainRef.current) return;
     const el = mainRef.current;
@@ -105,22 +126,32 @@ export function InteractiveChart({ candles, symbol, indicators, onToggleIndicato
     return () => { ro.disconnect(); chart.remove(); mainChartRef.current = null; candleRef.current = null; volumeRef.current = null; };
   }, []);
 
+  // ---- indicators ----
+  const closes = useMemo(() => sorted.map((c) => c.close), [sorted]);
+  const sma20 = useMemo(() => sma(closes, 20), [closes]);
+  const ema50 = useMemo(() => ema(closes, 50), [closes]);
+  const bb = useMemo(() => bollingerBands(closes, 20, 2), [closes]);
+  const rsi14 = useMemo(() => rsi(closes, 14), [closes]);
+  const md = useMemo(() => macd(closes), [closes]);
+
+  const buildOverlay = useCallback((id: string): { time: UTCTimestamp; value: number }[] => {
+    const arr =
+      id === "sma20" ? sma20 :
+      id === "ema50" ? ema50 :
+      id === "bb20.upper" ? bb.upper :
+      id === "bb20.middle" ? bb.middle :
+      id === "bb20.lower" ? bb.lower :
+      [];
+    return sorted.map((c, i) => ({ time: c.time, value: arr[i] ?? NaN })).filter((d) => !Number.isNaN(d.value));
+  }, [sorted, sma20, ema50, bb]);
+
   useEffect(() => {
     const chart = mainChartRef.current;
-    const candleSeries = candleRef.current;
-    const volumeSeries = volumeRef.current;
-    if (!chart || !candleSeries || !volumeSeries) return;
-    const candleData = sorted.map((c) => ({ time: c.time, open: c.open, high: c.high, low: c.low, close: c.close }));
-    const volumeData = sorted.map((c) => ({ time: c.time, value: c.volume, color: c.close >= c.open ? "rgba(16,185,129,0.35)" : "rgba(239,68,68,0.35)" }));
-    candleSeries.setData(candleData);
-    volumeSeries.setData(volumeData);
-    chart.timeScale().fitContent();
-
-    // overlays
-    overlaysRef.current.forEach((o) => o.series.setData([]));
+    if (!chart || !candleRef.current) return;
+    overlaysRef.current.forEach((o) => { try { chart.removeSeries(o.series); } catch { } });
     overlaysRef.current = [];
     for (const id of indicators) {
-      if (id === "rsi14" || id === "macd") continue; // pane indicators
+      if (id === "rsi14" || id === "macd") continue;
       const ids = id === "bb20" ? ["bb20.upper", "bb20.middle", "bb20.lower"] : [id];
       const colors: Record<string, string> = { sma20: "#3b82f6", ema50: "#a855f7", "bb20.upper": "#94a3b8", "bb20.middle": "#6366f1", "bb20.lower": "#94a3b8" };
       for (const sub of ids) {
@@ -131,7 +162,7 @@ export function InteractiveChart({ candles, symbol, indicators, onToggleIndicato
     }
   }, [sorted, indicators, buildOverlay]);
 
-  // RSI pane
+  // ---- RSI pane ----
   useEffect(() => {
     if (!rsiRef.current || !indicators.includes("rsi14")) return;
     const el = rsiRef.current;
@@ -147,11 +178,10 @@ export function InteractiveChart({ candles, symbol, indicators, onToggleIndicato
     const series = chart.addSeries(HistogramSeries, { color: "#3b82f6" });
     series.setData(rsi14.map((v, i) => ({ time: sorted[i].time, value: v })));
     chart.timeScale().fitContent();
-    rsiChartRef.current = chart;
-    return () => { chart.remove(); rsiChartRef.current = null; };
+    return () => { try { chart.remove(); } catch { } };
   }, [sorted, rsi14, indicators]);
 
-  // MACD pane
+  // ---- MACD pane ----
   useEffect(() => {
     if (!macdRef.current || !indicators.includes("macd")) return;
     const el = macdRef.current;
@@ -172,9 +202,148 @@ export function InteractiveChart({ candles, symbol, indicators, onToggleIndicato
     macdLine.setData(md.macdLine.map((v, i) => ({ time: sorted[i].time, value: v })).filter((d) => !Number.isNaN(d.value)));
     sigLine.setData(md.signalLine.map((v, i) => ({ time: sorted[i].time, value: v })).filter((d) => !Number.isNaN(d.value)));
     chart.timeScale().fitContent();
-    macdChartRef.current = chart;
-    return () => { chart.remove(); macdChartRef.current = null; };
+    return () => { try { chart.remove(); } catch { } };
   }, [sorted, md, indicators]);
+
+  // ---- drawing coordinate helpers ----
+  const tToX = useCallback((t: number): number | null => {
+    const chart = mainChartRef.current;
+    if (!chart) return null;
+    try { return (chart as any).timeScale().timeToCoordinate(t); } catch { return null; }
+  }, []);
+
+  const pToY = useCallback((p: number): number | null => {
+    const chart = mainChartRef.current;
+    if (!chart) return null;
+    try { return (chart as any).priceScale("right").priceToCoordinate(p); } catch { return null; }
+  }, []);
+
+  const xToT = useCallback((x: number): number | null => {
+    const chart = mainChartRef.current;
+    if (!chart) return null;
+    try {
+      const res = (chart as any).timeScale().coordinateToTime(x);
+      if (!res) return null;
+      const ts = (res as any).timestamp ?? (res as any).businessDay;
+      if (ts === undefined) return null;
+      return Number(ts);
+    } catch { return null; }
+  }, []);
+
+  const yToP = useCallback((y: number): number | null => {
+    const chart = mainChartRef.current;
+    if (!chart) return null;
+    try { return (chart as any).priceScale("right").coordinateToPrice(y); } catch { return null; }
+  }, []);
+
+  const pointToXY = useCallback((p: DrawingPoint): XY | null => {
+    const x = tToX(p.t);
+    const y = pToY(p.p);
+    if (x === null || y === null) return null;
+    return { x, y };
+  }, [tToX, pToY]);
+
+  // ---- drawing interaction ----
+  const svgRef = useRef<SVGSVGElement | null>(null);
+
+  const svgPointFromEvent = useCallback((e: React.MouseEvent, svg: SVGSVGElement): { x: number; y: number } | null => {
+    const pt = svg.createSVGPoint();
+    pt.x = e.clientX;
+    pt.y = e.clientY;
+    const ctm = svg.getScreenCTM();
+    if (!ctm) return null;
+    const svgP = pt.matrixTransform(ctm.inverse());
+    return { x: svgP.x, y: svgP.y };
+  }, []);
+
+  const handleSvgMouseDown = useCallback((e: React.MouseEvent<SVGSVGElement>) => {
+    if (mode === "drag") return;
+    const svg = svgRef.current;
+    if (!svg) return;
+    const sp = svgPointFromEvent(e, svg);
+    if (!sp) return;
+    const t = xToT(sp.x);
+    const p = yToP(sp.y);
+    if (t === null || p === null) return;
+
+    if (mode === "delete") {
+      setDrawings((prev) => prev.filter((d) => !d.points.some((pp) => Math.abs(pp.t - t) < 60 && Math.abs(pp.p - p) < 8)));
+      setMode("drag");
+      return;
+    }
+
+    if (mode === "horizontal") {
+      const id = `draw_${Date.now()}`;
+      const d: Drawing = { id, type: "horizontal", points: [{ t, p }], color: drawingColor, createdAt: new Date().toISOString() };
+      setDrawings((prev) => [...prev, d]);
+      setMode("drag");
+      return;
+    }
+
+    if (!activeDrawing) {
+      const id = `draw_${Date.now()}`;
+      const d: Drawing = { id, type: mode as Drawing["type"], points: [{ t, p }], color: drawingColor, createdAt: new Date().toISOString() };
+      setActiveDrawing(d);
+    } else {
+      const next = { ...activeDrawing, points: [...activeDrawing.points, { t, p }] };
+      setDrawings((prev) => prev.map((d) => (d.id === activeDrawing.id ? next : d)));
+      setActiveDrawing(null);
+      setMode("drag");
+    }
+  }, [mode, drawingColor, activeDrawing, xToT, yToP, svgPointFromEvent]);
+
+  const handleSvgMouseMove = useCallback((e: React.MouseEvent<SVGSVGElement>) => {
+    if (mode !== "drag" || !dragTarget || !dragStartRef.current) return;
+    const svg = svgRef.current;
+    if (!svg) return;
+    const sp = svgPointFromEvent(e, svg);
+    if (!sp) return;
+    const dx = sp.x - dragStartRef.current.x;
+    const dy = sp.y - dragStartRef.current.y;
+    const chart = mainChartRef.current;
+    if (!chart) return;
+    const nx = dragStartRef.current.x + dx;
+    const ny = dragStartRef.current.y + dy;
+    const nt = xToT(nx);
+    const np = yToP(ny);
+    if (nt === null || np === null) return;
+    setDrawings((prev) => prev.map((d) => {
+      if (d.id !== dragTarget.drawingId) return d;
+      const np2 = { ...d };
+      np2.points = np2.points.map((pp, i) => (i === dragTarget.pointIndex ? { t: nt, p: np } : pp));
+      return np2;
+    }));
+  }, [mode, dragTarget, xToT, yToP, svgPointFromEvent]);
+
+  const handleSvgMouseUp = useCallback(() => {
+    setDragTarget(null);
+    dragStartRef.current = null;
+  }, []);
+
+  const startDrag = useCallback((drawingId: string, pointIndex: number, e: React.MouseEvent<SVGGElement>) => {
+    e.stopPropagation();
+    const svg = svgRef.current;
+    if (!svg) return;
+    const sp = svgPointFromEvent(e, svg);
+    if (!sp) return;
+    const d = drawings.find((x) => x.id === drawingId);
+    if (!d) return;
+    const pp = d.points[pointIndex];
+    const xy = pointToXY(pp);
+    if (!xy) return;
+    dragStartRef.current = { x: xy.x, y: xy.y };
+    setDragTarget({ drawingId, pointIndex });
+  }, [drawings, pointToXY, svgPointFromEvent]);
+
+  const clearDrawings = useCallback(() => {
+    setDrawings([]);
+    setActiveDrawing(null);
+    setMode("drag");
+  }, []);
+
+  // ---- render helpers ----
+  const fibLevels = [0, 0.236, 0.382, 0.5, 0.618, 0.786, 1];
+  const drawingPts = useMemo(() => drawings.map((d) => ({ ...d, pts: d.points.map((pp) => pointToXY(pp)).filter((xy): xy is XY => xy !== null) })), [drawings, pointToXY]);
 
   if (sorted.length === 0) {
     return (
@@ -185,9 +354,11 @@ export function InteractiveChart({ candles, symbol, indicators, onToggleIndicato
   }
 
   const last = sorted[sorted.length - 1];
+  const chartContainerStyle: React.CSSProperties = { height: 360, position: "relative", width: "100%", borderRadius: 8, border: "1px solid rgba(255,255,255,0.06)", background: "#0b1220", overflow: "hidden" };
+
   return (
     <>
-      <div className="mt-4 space-y-3">
+      <div className="mt-4 space-y-2">
         <div className="flex flex-wrap items-center gap-2">
           <span className="text-xs font-medium text-foreground">{symbol}</span>
           {INDICATORS.map((ind) => {
@@ -202,6 +373,36 @@ export function InteractiveChart({ candles, symbol, indicators, onToggleIndicato
               </button>
             );
           })}
+          <div className="h-6 w-px bg-white/[0.1] self-center" />
+          <div className="flex items-center gap-1 text-xs text-muted-foreground">
+            <span>Draw:</span>
+            {["none", "trendline", "horizontal", "rectangle", "fibonacci"].map((m) => {
+              const active = mode === m;
+              const label = m === "none" ? "Pan" : m.charAt(0).toUpperCase() + m.slice(1);
+              return (
+                <button
+                  key={m}
+                  onClick={() => {
+                    setMode(m as DrawingMode);
+                    setActiveDrawing(null);
+                  }}
+                  className={`rounded border border-white/[0.08] px-2 py-1 text-[10px] ${active ? "bg-white/[0.15] text-foreground border-white" : "bg-white/[0.02] text-slate-300 hover:bg-white/[0.05]"}`}
+                >
+                  {label}
+                </button>
+              );
+            })}
+            <div className="h-5 w-px bg-white/[0.1] self-center" />
+            <label className="text-[10px] text-slate-300 flex items-center gap-1 cursor-pointer" title="Color">
+              <input
+                type="color"
+                value={drawingColor}
+                onChange={(e) => setDrawingColor(e.target.value)}
+                className="h-4 w-4 cursor-pointer border-0 bg-transparent p-0"
+              />
+            </label>
+            <button onClick={clearDrawings} className="rounded border border-red-500/30 px-2 py-1 text-[10px] text-red-300 hover:bg-red-500/[0.1]">Clear</button>
+          </div>
         </div>
         <div className="flex items-center gap-x-3 gap-y-1 text-xs text-slate-300 mb-1">
           {legend ? (
@@ -219,19 +420,50 @@ export function InteractiveChart({ candles, symbol, indicators, onToggleIndicato
             </>
           )}
         </div>
-        <div ref={mainRef} className="w-full rounded-xl border border-white/[0.06] bg-[#0b1220]" style={{ height: 360 }} />
-        {indicators.includes("rsi14") && (
-          <>
-            <div className="text-[10px] text-muted-foreground mb-1">RSI 14</div>
-            <div ref={rsiRef} className="w-full rounded-xl border border-white/[0.06] bg-[#0b1220]" style={{ height: 120 }} />
-          </>
-        )}
-        {indicators.includes("macd") && (
-          <>
-            <div className="text-[10px] text-muted-foreground mb-1">MACD</div>
-            <div ref={macdRef} className="w-full rounded-xl border border-white/[0.06] bg-[#0b1220]" style={{ height: 120 }} />
-          </>
-        )}
+        <div style={chartContainerStyle}>
+          <svg
+            ref={svgRef}
+            className={`absolute inset-0 w-full h-full ${mode === "drag" ? "pointer-events-none" : "pointer-events-auto"}`}
+            onMouseDown={handleSvgMouseDown}
+            onMouseMove={handleSvgMouseMove}
+            onMouseUp={handleSvgMouseUp}
+          >
+            <defs>
+              <marker id="arr" markerWidth="8" markerHeight="8" refX="7" refY="3.5" orient="auto">
+                <polygon points="0,0 7,3.5 0,7" fill="#94a3b8" />
+              </marker>
+            </defs>
+            {drawingPts.map((d, di) => {
+              const { pts } = d;
+              return (
+                <g key={d.id} onMouseDown={(e) => startDrag(d.id, di, e as unknown as React.MouseEvent<SVGGElement>)}>
+                  {d.type === "trendline" && pts.length >= 2 && (
+                    <line x1={pts[0].x} y1={pts[0].y} x2={pts[1].x} y2={pts[1].y} stroke={d.color} strokeWidth={2} strokeDasharray="6,4" marker-end="url(#arr)" />
+                  )}
+                  {d.type === "horizontal" && pts.length >= 1 && (
+                    <line x1={0} y1={pts[0].y} x2={"100%"} y2={pts[0].y} stroke={d.color} strokeWidth={1.5} />
+                  )}
+                  {d.type === "rectangle" && pts.length >= 2 && (
+                    <rect x={Math.min(pts[0].x, pts[1].x)} y={Math.min(pts[0].y, pts[1].y)} width={Math.abs(pts[1].x - pts[0].x)} height={Math.abs(pts[1].y - pts[0].y)} fill="none" stroke={d.color} strokeWidth={1.5} />
+                  )}
+                  {d.type === "fibonacci" && pts.length >= 2 && (
+                    <>
+                      {fibLevels.map((lv, i) => {
+                        const y = pts[0].y + (pts[1].y - pts[0].y) * lv;
+                        return (
+                          <line key={i} x1={pts[0].x} y1={y} x2={pts[1].x} y2={y} stroke={d.color} strokeWidth={1} strokeDasharray="3,3" opacity={0.7} />
+                        );
+                      })}
+                    </>
+                  )}
+                  {pts.map((xy, i) => (
+                    <circle key={i} cx={xy.x} cy={xy.y} r={4} fill={d.color} stroke="#ffffff" strokeWidth={1.5} style={{ cursor: "pointer" }} />
+                  ))}
+                </g>
+              );
+            })}
+          </svg>
+        </div>
         <div className="mt-1 flex justify-between text-[10px] text-muted-foreground">
           <span>{new Date(sorted[0].time * 1000).toLocaleString()}</span>
           <span>{new Date(last.time * 1000).toLocaleString()}</span>
