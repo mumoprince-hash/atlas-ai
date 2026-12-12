@@ -60,6 +60,7 @@ from atlas.risk.portfolio import generate_portfolio_risk_report
 from atlas.storage_durability import verify_sqlite_integrity
 from atlas.watchdog import Watchdog
 from atlas.application.auth import AuthenticatedUser, get_current_user
+from atlas.application.analysis_scheduler import AnalysisScheduler
 from atlas.config import read_dotenv
 
 # Load .env into process env for local development (existing keys are not overridden).
@@ -154,6 +155,28 @@ class AppState:
 app_state = AppState()
 
 
+# Always-on AI analysis scheduler (opt-in via ATLAS_ANALYSIS_SCHEDULER_ENABLED=1).
+analysis_scheduler = AnalysisScheduler(
+    orchestrator=app_state.orchestrator,
+    paper_engine=app_state.paper_engine,
+)
+
+
+# ---------------------------------------------------------------------------
+# Application lifespan: start/stop the background scheduler.
+# ---------------------------------------------------------------------------
+from contextlib import asynccontextmanager
+
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):  # noqa: ARG001 - app unused but required by FastAPI
+    await analysis_scheduler.start()
+    try:
+        yield
+    finally:
+        await analysis_scheduler.stop()
+
+
 # ---------------------------------------------------------------------------
 # FastAPI application
 # ---------------------------------------------------------------------------
@@ -162,6 +185,7 @@ app = FastAPI(
     title=APP_TITLE,
     version=APP_VERSION,
     dependencies=[Depends(get_current_user)],
+    lifespan=lifespan,
 )
 
 _default_cors_origins = ["http://127.0.0.1:5173", "http://localhost:5173"]
@@ -2048,6 +2072,28 @@ async def list_opportunities() -> dict[str, Any]:
         "freshness_window_seconds": 24 * 3600,
         "generated_at": now.isoformat(),
     }
+
+
+# ---------------------------------------------------------------------------
+# Always-on analysis scheduler control
+# ---------------------------------------------------------------------------
+
+@app.get("/analysis/scheduler/status")
+async def scheduler_status() -> dict[str, Any]:
+    """Return the always-on analysis scheduler status."""
+    return analysis_scheduler.status()
+
+
+@app.post("/analysis/scheduler/start")
+async def scheduler_start() -> dict[str, Any]:
+    """Start the always-on analysis scheduler (requires ATLAS_ANALYSIS_SCHEDULER_ENABLED=1)."""
+    return await analysis_scheduler.start()
+
+
+@app.post("/analysis/scheduler/stop")
+async def scheduler_stop() -> dict[str, Any]:
+    """Stop the always-on analysis scheduler."""
+    return await analysis_scheduler.stop()
 
 
 # ---------------------------------------------------------------------------
