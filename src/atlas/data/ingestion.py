@@ -8,7 +8,7 @@ market observations. It never places orders.
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 from ..errors import AtlasError
@@ -59,21 +59,32 @@ class MarketDataService:
             )
 
         raw = adapter.fetch(instrument.source_symbol, timeframe, bars)
-        stamped = [
-            Candle(
-                symbol=instrument.id,
-                timeframe=candle.timeframe,
-                timestamp=candle.open_time,
-                open=float(candle.open),
-                high=float(candle.high),
-                low=float(candle.low),
-                close=float(candle.close),
-                volume=float(candle.volume),
-                source=instrument.source,
-                asset_class=str(instrument.asset_class),
-            )
-            for candle in raw
-        ]
+        stamped = []
+        for candle in raw:
+            # Providers return market_data.models.Candle (instrument_id,
+            # open_time, Decimal values); test adapters return atlas.models.Candle
+            # (symbol, timestamp, floats). Normalize both to atlas.models.Candle
+            # so the orchestrator's validation and downstream consumers see one
+            # consistent shape.
+            if hasattr(candle, "open_time") and not hasattr(candle, "timestamp"):
+                stamped.append(
+                    Candle(
+                        symbol=instrument.id,
+                        timeframe=candle.timeframe,
+                        timestamp=candle.open_time,
+                        open=float(candle.open),
+                        high=float(candle.high),
+                        low=float(candle.low),
+                        close=float(candle.close),
+                        volume=float(candle.volume),
+                        source=instrument.source,
+                        asset_class=str(instrument.asset_class),
+                    )
+                )
+            else:
+                stamped.append(
+                    replace(candle, symbol=instrument.id, asset_class=instrument.asset_class)  # type: ignore[arg-type]
+                )
         cleaned, report = assess(stamped, timeframe)
 
         stored_path: Path | None = None
