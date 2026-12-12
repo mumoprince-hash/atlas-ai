@@ -21,7 +21,7 @@ type Opportunity = {
   prediction_id: string | null;
 };
 
-const DIR_LABEL = { 1: "BUY", "-1": "SELL", 0: "WAIT" } as Record<string, string>;
+const DIR_LABEL: Record<string, string> = { "1": "BUY", "-1": "SELL", "0": "WAIT" };
 const DIR_COLOR: Record<string, string> = {
   "1": "text-emerald-400",
   "-1": "text-red-400",
@@ -40,6 +40,8 @@ export function OpportunityScannerPage() {
   const [sessionId, setSessionId] = useState<string | null>(null);
   const [running, setRunning] = useState<Set<string>>(new Set());
   const [scanStatus, setScanStatus] = useState<{ instrument: string; status: string } | null>(null);
+  const [autoRefresh, setAutoRefresh] = useState(false);
+  const REFRESH_INTERVAL_MS = 30_000;
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -55,6 +57,14 @@ export function OpportunityScannerPage() {
   }, []);
 
   useEffect(() => { void load(); }, [load]);
+
+  // Continuous scanner refresh: re-poll opportunities on a timer so predictions
+  // published by the always-on scheduler appear without the user refreshing.
+  useEffect(() => {
+    if (!autoRefresh) return;
+    const id = setInterval(() => void load(), REFRESH_INTERVAL_MS);
+    return () => clearInterval(id);
+  }, [autoRefresh, load]);
 
   const ensureSession = async (): Promise<string> => {
     if (sessionId) return sessionId;
@@ -98,7 +108,7 @@ export function OpportunityScannerPage() {
   };
 
   const directionKey = (d: number) => (d === 1 ? "1" : d === -1 ? "-1" : "0");
-  const freshness = (o: Opportunity) => {
+  const freshnessText = (o: Opportunity) => {
     if (!o.fresh) {
       const hours = Math.max(0, Math.floor(o.age_seconds / 3600));
       return `Stale (~${hours}h old) — reassess`;
@@ -118,6 +128,17 @@ export function OpportunityScannerPage() {
             <Badge variant={opportunities.length ? "success" : "outline"}>
               {opportunities.length} opportunity(ies)
             </Badge>
+            <label className="flex items-center gap-1 cursor-pointer" title="Auto-refresh scanner every 30s">
+              <input
+                type="checkbox"
+                checked={autoRefresh}
+                onChange={(e) => setAutoRefresh(e.target.checked)}
+                className="h-4 w-4 rounded border-white/[0.20] bg-[#0f1623] text-electric-blue focus:ring-0 accent-electric-blue"
+              />
+              <span className={`text-[10px] ${autoRefresh ? "text-electric-blue" : "text-muted-foreground"}`}>
+                {autoRefresh ? "Live" : "Auto-refresh off"}
+              </span>
+            </label>
             <button
               onClick={load}
               disabled={loading}
@@ -148,7 +169,7 @@ export function OpportunityScannerPage() {
         <Panel className="p-6">
           <PanelHeader><h3 className="text-base font-semibold text-foreground">No opportunities yet</h3></PanelHeader>
           <div className="text-sm text-muted-foreground">
-            No real predictions recorded yet. Use AI Intelligence → “Run analysis cycle” to generate real predictions, then they’ll appear here ranked by direction and confidence.
+            No real predictions recorded yet. Use AI Intelligence → “Run analysis cycle” to generate real predictions, then they’ll appear here ranked by direction and confidence. The always-on scheduler (if enabled) publishes predictions automatically.
           </div>
         </Panel>
       )}
@@ -175,8 +196,12 @@ export function OpportunityScannerPage() {
             {opportunities.map((o) => {
               const key = directionKey(o.direction);
               const isRunning = running.has(o.instrument);
+              const stale = !o.fresh;
               return (
-                <div key={o.prediction_id || o.instrument} className="p-4 flex items-center justify-between gap-3 hover:bg-white/[0.02]">
+                <div
+                  key={o.prediction_id || o.instrument}
+                  className={`p-4 flex items-center justify-between gap-3 hover:bg-white/[0.02] ${stale ? "bg-red-500/[0.03]" : ""}`}
+                >
                   <div className="min-w-0 flex-1">
                     <div className="flex items-center gap-2">
                       <span className="text-sm font-medium text-foreground truncate">{o.instrument}</span>
@@ -185,8 +210,11 @@ export function OpportunityScannerPage() {
                         {DIR_LABEL[key]}
                       </span>
                     </div>
-                    <div className="mt-1 text-xs text-muted-foreground">
-                      {freshness(o)} · {o.horizon_bars} bar horizon · {o.model_family}/{o.model_id} · {o.status}
+                    <div className="mt-1 text-xs">
+                      <span className={stale ? "text-red-400" : "text-muted-foreground"}>
+                        {stale ? "⚠ " : ""}{freshnessText(o)}
+                      </span>
+                      <span className="text-muted-foreground">· {o.horizon_bars} bar horizon · {o.model_family}/{o.model_id} · {o.status}</span>
                     </div>
                   </div>
                   <div className="flex items-center gap-2">
@@ -208,7 +236,7 @@ export function OpportunityScannerPage() {
           <div className="border-t border-white/[0.06] p-3">
             <div className="flex items-center gap-2 text-xs text-muted-foreground">
               <ShieldAlert size={14} />
-              <span>{"Stale signals (older than 24h) are ranked lower and flagged for reassessment."}</span>
+              <span>Stale signals (older than 24h) are ranked lower and flagged for reassessment. Auto-refresh re-polls every 30s so new predictions from the always-on scheduler appear here.</span>
             </div>
           </div>
         </Panel>
