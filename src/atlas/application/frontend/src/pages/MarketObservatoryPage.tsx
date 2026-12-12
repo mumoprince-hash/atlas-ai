@@ -87,6 +87,28 @@ export function MarketObservatoryPage() {
     })();
   }, []);
 
+  // Load the trader profile to personalize defaults (market class + instruments).
+  useEffect(() => {
+    (async () => {
+      try {
+        const res = await api.getTraderProfile();
+        // Default the market-class filter to the user's primary market.
+        setAssetClass(res.primary_market);
+        // Default selected instrument to the user's first followed instrument
+        // that exists in the catalog.
+        const firstFollowed = res.instruments.find((sym) =>
+          instruments.some((inst) => inst.symbol === sym || inst.canonical_id === sym)
+        );
+        if (firstFollowed) {
+          const inst = instruments.find((i) => i.symbol === firstFollowed || i.canonical_id === firstFollowed);
+          if (inst) setSelectedInstrument(inst.canonical_id);
+        }
+      } catch {
+        // Profile is optional; defaults remain "all".
+      }
+    })();
+  }, [instruments]);
+
   // Load real predictions (ledger-backed) for signal context
   useEffect(() => {
     (async () => {

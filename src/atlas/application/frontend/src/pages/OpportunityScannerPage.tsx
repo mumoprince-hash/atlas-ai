@@ -47,8 +47,15 @@ export function OpportunityScannerPage() {
     setLoading(true);
     setError(null);
     try {
-      const res = await api.getOpportunities();
-      setOpportunities((res.opportunities || []) as Opportunity[]);
+      const [oppRes, profRes] = await Promise.all([api.getOpportunities(), api.getTraderProfile()]);
+      let opportunities = (oppRes.opportunities || []) as Opportunity[];
+      // Personalize: show only the user's followed instruments when they've
+      // selected any; otherwise show everything.
+      if (profRes.instruments && profRes.instruments.length > 0) {
+        const followed = new Set(profRes.instruments);
+        opportunities = opportunities.filter((o) => followed.has(o.instrument));
+      }
+      setOpportunities(opportunities);
     } catch (e: any) {
       setError(e?.message || "Unable to load opportunities");
     } finally {
