@@ -15,7 +15,7 @@ and is not assumed.
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from datetime import UTC, date, datetime, time, timedelta
 from enum import Enum
 from zoneinfo import ZoneInfo
@@ -154,7 +154,7 @@ class MarketCalendar:
         """Next UTC time any known session opens (searches the next 14 days)."""
         when_utc = (when_utc or datetime.now(UTC)).astimezone(UTC)
         best: datetime | None = None
-        for offset in range(0, 14):
+        for offset in range(14):
             day = (when_utc + timedelta(days=offset)).date()
             for window in self._windows:
                 b = _local_window_bounds(window, day)
@@ -169,7 +169,7 @@ class MarketCalendar:
         """Next UTC time any known session closes (searches the next 14 days)."""
         when_utc = (when_utc or datetime.now(UTC)).astimezone(UTC)
         best: datetime | None = None
-        for offset in range(0, 14):
+        for offset in range(14):
             day = (when_utc + timedelta(days=offset)).date()
             for window in self._windows:
                 b = _local_window_bounds(window, day)

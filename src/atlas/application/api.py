@@ -26,7 +26,14 @@ _SRC = Path(__file__).resolve().parents[1] / "src"
 if str(_SRC) not in sys.path:
     sys.path.insert(0, str(_SRC))
 
-from fastapi import Depends, FastAPI, HTTPException, Query, WebSocket, WebSocketDisconnect
+from fastapi import (
+    Depends,
+    FastAPI,
+    HTTPException,
+    Query,
+    WebSocket,
+    WebSocketDisconnect,
+)
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
@@ -38,19 +45,22 @@ from atlas.analytics.evidence import (
     verify_evidence_artifact_integrity,
 )
 from atlas.analytics.unified import UnifiedAnalyticsEngine
+from atlas.application.analysis_scheduler import AnalysisScheduler
+from atlas.application.auth import AuthenticatedUser, get_current_user
+from atlas.application.trader_profile import TraderProfileStore
+from atlas.config import read_dotenv
 from atlas.data.ingestion import MarketDataService
 from atlas.execution.store import ExecutionStore
 from atlas.intelligence.ensemble import IntelligenceOrchestrator
 from atlas.ledger.service import LedgerService
 from atlas.ledger.store import LedgerStore
+from atlas.market_data.calendar import DEFAULT_CALENDAR, MarketSession, is_holiday
 from atlas.market_data.providers.coinbase import CoinbaseExchangeAdapter
 from atlas.market_data.providers.coinbase_ws import CoinbaseWebSocketAdapter
-from atlas.market_data.calendar import DEFAULT_CALENDAR, MarketSession, is_holiday
 from atlas.market_data.providers.forex import ForexProvider
 from atlas.market_data.providers.registry import ProviderRegistry
 from atlas.market_data.storage import InMemoryCandleStore
 from atlas.market_data.watchlist_store import WatchlistStore
-from atlas.application.trader_profile import TraderProfileStore
 
 # M4.5 market data quality imports
 from atlas.orchestration.service import OrchestratorService
@@ -61,9 +71,6 @@ from atlas.risk import RiskConfig, RiskGate
 from atlas.risk.portfolio import generate_portfolio_risk_report
 from atlas.storage_durability import verify_sqlite_integrity
 from atlas.watchdog import Watchdog
-from atlas.application.auth import AuthenticatedUser, get_current_user
-from atlas.application.analysis_scheduler import AnalysisScheduler
-from atlas.config import read_dotenv
 
 # Load .env into process env for local development (existing keys are not overridden).
 for _dotenv_candidate in (
@@ -173,7 +180,7 @@ from contextlib import asynccontextmanager
 
 
 @asynccontextmanager
-async def lifespan(app: FastAPI):  # noqa: ARG001 - app unused but required by FastAPI
+async def lifespan(app: FastAPI):
     await analysis_scheduler.start()
     try:
         yield
@@ -1980,7 +1987,7 @@ async def list_predictions(limit: int = 20) -> dict[str, Any]:
     """Return recent real prediction records from the ledger (no synthetic data)."""
     try:
         records = app_state.ledger_store.list_predictions()
-    except Exception:
+    except Exception:  # noqa: BLE001 - defensive ledger read
         records = []
     records = sorted(records, key=lambda r: r.decision_timestamp, reverse=True)[: max(1, min(limit, 100))]
     return {
@@ -2021,7 +2028,7 @@ async def list_opportunities() -> dict[str, Any]:
     """
     try:
         records = app_state.ledger_store.list_predictions()
-    except Exception:
+    except Exception:  # noqa: BLE001 - defensive ledger read
         records = []
     now = datetime.now(UTC)
     # Latest prediction per instrument.
@@ -2032,12 +2039,12 @@ async def list_opportunities() -> dict[str, Any]:
             latest_by_instrument[r.instrument] = r
 
     opportunities = []
-    for instrument, r in latest_by_instrument.items():
+    for r in latest_by_instrument.values():
         try:
             decision_ts = datetime.fromisoformat(r.decision_timestamp)
             if decision_ts.tzinfo is None:
                 decision_ts = decision_ts.replace(tzinfo=UTC)
-        except Exception:
+        except Exception:  # noqa: BLE001 - defensive timestamp parse
             decision_ts = now
         age_seconds = (now - decision_ts.astimezone(UTC)).total_seconds()
         fresh = age_seconds <= 24 * 3600  # 24h freshness window for daily signals
@@ -2120,9 +2127,8 @@ async def market_sessions() -> dict[str, Any]:
     """
     now = datetime.now(UTC)
     states = DEFAULT_CALENDAR.all_sessions_state(now)
-    open_sessions = [s for s in states if s.state == MarketSession.OPEN]
     overlap = {
-        name: s
+        s.window.name: s
         for s in states
         if s.window.name in {"London", "New York"} and s.state == MarketSession.OPEN
     }
