@@ -4,7 +4,7 @@ import { Panel, PanelHeader, EmptyState, Input, Label, Button, PageHeader, Badge
 import { api } from "../services/api";
 import type { ExecutionResponse } from "../types";
 import { useCallback, useEffect, useState } from "react";
-import { ArrowRight, ShieldCheck, Trash2, RefreshCw, Clock } from "lucide-react";
+import { ArrowRight, ShieldCheck, Trash2, RefreshCw, Clock, Calculator } from "lucide-react";
 import { cn } from "../lib/utils";
 
 type Execution = {
@@ -272,6 +272,9 @@ export function TradeDeskPage() {
         </Panel>
       </div>
 
+      {/* Position Sizing Calculator */}
+      <PositionSizeCalculator />
+
       {/* Last submission result */}
       {result && (
         <Panel className="mt-4 p-4 rounded-lg border border-white/[0.06] bg-white/[0.02]">
@@ -289,6 +292,98 @@ export function TradeDeskPage() {
         </Panel>
       )}
     </div>
+  );
+}
+
+/* ===== Position Sizing Calculator ===== */
+function PositionSizeCalculator() {
+  const [equity, setEquity] = useState("10000");
+  const [riskPct, setRiskPct] = useState("1");
+  const [entryPrice, setEntryPrice] = useState("");
+  const [stopLoss, setStopLoss] = useState("");
+  const [takeProfit, setTakeProfit] = useState("");
+
+  const equityNum = parseFloat(equity) || 0;
+  const riskPctNum = parseFloat(riskPct) || 0;
+  const entryNum = parseFloat(entryPrice) || 0;
+  const stopNum = parseFloat(stopLoss) || 0;
+  const tpNum = parseFloat(takeProfit) || 0;
+
+  const riskAmount = equityNum * (riskPctNum / 100);
+  const priceDiff = Math.abs(entryNum - stopNum);
+  const quantity = priceDiff > 0 ? riskAmount / priceDiff : 0;
+  const totalCost = quantity * entryNum;
+  const rr = tpNum > 0 && entryNum > 0 && stopNum > 0
+    ? Math.abs(tpNum - entryNum) / Math.abs(entryNum - stopNum)
+    : 0;
+
+  const side = entryNum > 0 && stopNum > 0 && entryNum > stopNum ? "buy" : entryNum > 0 && stopNum > 0 && entryNum < stopNum ? "sell" : "";
+
+  return (
+    <Panel className="p-0">
+      <PanelHeader>
+        <div className="flex items-center gap-2">
+          <Calculator size={16} />
+          <h3 className="text-base font-semibold text-foreground">Position Size Calculator</h3>
+        </div>
+        <p className="mt-1 text-xs text-muted-foreground">Calculate how much to buy based on account risk and stop-loss.</p>
+      </PanelHeader>
+      <div className="p-4 space-y-4 grid grid-cols-1 sm:grid-cols-2 gap-4">
+        <div>
+          <Label>Account Equity</Label>
+          <Input type="number" step="any" value={equity} onChange={(e) => setEquity(e.target.value)} placeholder="10000" />
+        </div>
+        <div>
+          <Label>Risk % of Equity</Label>
+          <Input type="number" step="0.1" value={riskPct} onChange={(e) => setRiskPct(e.target.value)} placeholder="1" />
+        </div>
+        <div className="col-span-2 sm:col-span-1">
+          <Label>Entry Price</Label>
+          <Input type="number" step="any" value={entryPrice} onChange={(e) => setEntryPrice(e.target.value)} placeholder="e.g. 50000" />
+        </div>
+        <div className="col-span-2 sm:col-span-1">
+          <Label>Stop Loss Price</Label>
+          <Input type="number" step="any" value={stopLoss} onChange={(e) => setStopLoss(e.target.value)} placeholder="e.g. 49000" />
+        </div>
+        <div className="col-span-2 sm:col-span-1">
+          <Label>Take Profit (optional)</Label>
+          <Input type="number" step="any" value={takeProfit} onChange={(e) => setTakeProfit(e.target.value)} placeholder="e.g. 52000" />
+        </div>
+      </div>
+      <div className="p-4 rounded-lg border border-white/[0.06] bg-white/[0.02]">
+        <div className="flex items-center justify-between mb-2">
+          <span className="text-xs font-semibold text-muted-foreground uppercase tracking-[0.14em]">Position Size</span>
+          <span className="text-sm font-mono text-emerald-400">{quantity.toFixed(4)}</span>
+        </div>
+        <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-xs">
+          <div className="rounded-lg border border-white/[0.06] bg-white/[0.02] p-2">
+            <div className="text-[10px] text-muted-foreground">Risk Amount</div>
+            <div className="text-red-400 font-mono text-sm">-{riskAmount.toFixed(2)}</div>
+          </div>
+          <div className="rounded-lg border border-white/[0.06] bg-white/[0.02] p-2">
+            <div className="text-[10px] text-muted-foreground">Total Cost</div>
+            <div className="font-mono text-sm">{totalCost.toFixed(2)}</div>
+          </div>
+          <div className="rounded-lg border border-white/[0.06] bg-white/[0.02] p-2">
+            <div className="text-[10px] text-muted-foreground">Risk / Reward</div>
+            <div className={cn("font-mono text-sm", rr > 1 ? "text-emerald-400" : rr > 0 ? "text-amber-400" : "text-slate-400")}>
+              {rr > 0 ? rr.toFixed(2) : "—"}:1
+            </div>
+          </div>
+          <div className="rounded-lg border border-white/[0.06] bg-white/[0.02] p-2">
+            <div className="text-[10px] text-muted-foreground">Side</div>
+            <div className={`font-mono text-sm ${side === "buy" ? "text-emerald-400" : side === "sell" ? "text-red-400" : "text-slate-400"}`}>
+              {side.toUpperCase() || "—"}
+            </div>
+          </div>
+        </div>
+        {quantity > 0 && entryNum > 0 && stopNum > 0 && (
+          <div className="mt-3 p-3 rounded-lg border border-white/[0.06] bg-white/[0.02]">
+            <div className="text-xs text-muted-foreground">Plan: Buy {quantity.toFixed(4)} units at {entryNum.toFixed(2)}, stop at {stopNum.toFixed(2)}. Risking {riskAmount.toFixed(2)} ({riskPctNum}% of {equityNum.toFixed(2)} equity).</div>
+          </div>
+        )}
+      </div>
+    </Panel>
   );
 }
 
