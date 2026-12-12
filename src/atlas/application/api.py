@@ -251,6 +251,7 @@ class OrderProposalRequest(BaseModel):
     stop_loss_price: float
     take_profit_price: float | None = None
     limit_price: float | None = None
+    prediction_id: str | None = None
     rationale: str = "api_submission"
 
 
@@ -739,7 +740,7 @@ async def submit_order(request: OrderProposalRequest) -> ExecutionResponse:
 
     proposal = ExecutionProposal(
         proposal_id=f"prop_{uuid.uuid4().hex[:12]}",
-        prediction_id=f"pred_{uuid.uuid4().hex[:12]}",
+        prediction_id=request.prediction_id or "",
         account_id=request.account_id,
         symbol=request.symbol,
         side=request.side,
@@ -752,8 +753,14 @@ async def submit_order(request: OrderProposalRequest) -> ExecutionResponse:
         rationale=request.rationale,
     )
 
-    # Build candles for market data validation
-    candles = []  # Empty candles will cause DATA_REJECTED - fail closed
+    # Fetch real decision-time candles for market data validation (fail closed)
+    try:
+        ingestion = app_state.market_data.fetch(request.symbol, timeframe="1h", bars=200, persist=False)
+        candles = list(ingestion.candles or [])
+    except Exception:  # noqa: BLE001
+        candles = []
+    if not candles:
+        raise HTTPException(status_code=400, detail="No market data available for symbol; cannot validate order")
 
     exec_rec = app_state.execution_service.submit_proposal(
         proposal, candles=candles, max_staleness_seconds=None

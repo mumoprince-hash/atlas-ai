@@ -9,6 +9,7 @@ import type { InstrumentSummary, MarketCandle } from "../types";
 import { MarketOverview } from "../components/market/MarketOverview";
 import { WatchlistPanel, DataQualityPanel } from "../components/market/WatchlistPanel";
 import { InteractiveChart } from "../components/InteractiveChart";
+import { TradePanel } from "../components/trade/TradePanel";
 
 const SUPPORTED_TIMEFRAMES = ["1m", "5m", "15m", "1h", "6h", "1d"] as const;
 
@@ -172,6 +173,11 @@ export function MarketObservatoryPage() {
     );
   }, [predictions, selectedInst]);
 
+  const currentPrice = useMemo(() => {
+    if (!candles || candles.length === 0) return null;
+    return parseFloat(candles[candles.length - 1].close);
+  }, [candles]);
+
   if (loading && !instruments.length) {
     return (
       <div className="space-y-6">
@@ -287,6 +293,7 @@ export function MarketObservatoryPage() {
         <Panel className="lg:col-span-4 p-0">
           <div className="space-y-6 p-6">
             <SignalPanel prediction={latestPredictionForInstrument} symbol={selectedInst?.symbol || null} />
+            <TradePanel symbol={selectedInst?.symbol || ""} currentPrice={currentPrice} />
 
             <div className="space-y-4">
               <div className="flex items-center justify-between">

@@ -268,8 +268,9 @@ class PaperExecutionIntegrationService:
         rec = self._update(rec, order_id=order.order_id)
         rec = self._sync_order_state(rec, order)
         # Ledger linkage after order exists. Failure must not create duplicate orders; reconcile can retry.
+        # Manual orders (no prediction reference) do not require ledger linkage.
         try:
-            rec = self._link_ledger_safe(rec, risk_decision_id=risk_decision_id, require=True)
+            rec = self._link_ledger_safe(rec, risk_decision_id=risk_decision_id, require=bool(p.prediction_id))
         except Exception as e:  # noqa: BLE001 - cross-db boundary; do not duplicate order
             rec = self._update(rec, rejection_reason=f"ledger_link_failed:{e}")
             self._event(rec, "LEDGER_LINK_FAILED", {"error": str(e), "order_id": rec.order_id})
@@ -368,6 +369,10 @@ class PaperExecutionIntegrationService:
         return None
 
     def _validate_prediction(self, p: ExecutionProposal) -> tuple[str | None, Any | None]:
+        # Manual orders (no prediction reference) skip prediction validation;
+        # they still pass through the rest of RiskGate.
+        if not p.prediction_id:
+            return None, None
         if self.ledger_service is None:
             return "ledger service unavailable", None
         pred = self.ledger_service.get_prediction(p.prediction_id)

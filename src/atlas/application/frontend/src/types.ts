@@ -81,6 +81,7 @@ export interface OrderProposalRequest {
   stop_loss_price: number;
   take_profit_price?: number;
   limit_price?: number;
+  prediction_id?: string | null;
   rationale?: string;
 }
 
