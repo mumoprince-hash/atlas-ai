@@ -295,6 +295,36 @@ class CoinbaseExchangeAdapter:
             rows = rows[-request.limit:]
         return rows
 
+    # --- MarketAdapter interface: fetch(symbol, timeframe, bars) -> list[Candle] ---
+    def fetch(self, symbol: str, timeframe: str, bars: int) -> list[Candle]:
+        """Return up to ``bars`` candles in ascending time order (MarketAdapter API)."""
+        if timeframe not in TIMEFRAME_TO_GRANULARITY:
+            raise ProviderError(
+                f"coinbase does not support timeframe {timeframe!r}; supported={sorted(TIMEFRAME_TO_GRANULARITY)}",
+                kind=ProviderErrorKind.HTTP_4XX,
+                provider=self.provider_name,
+                retryable=False,
+            )
+        inst = self.get_instrument(symbol)
+        if inst is None:
+            raise ProviderError(
+                f"unknown or unsupported coinbase instrument: {symbol}",
+                kind=ProviderErrorKind.NOT_FOUND,
+                provider=self.provider_name,
+                retryable=False,
+            )
+        end = datetime.now(UTC)
+        gran = TIMEFRAME_TO_GRANULARITY[timeframe]
+        start = end - timedelta(seconds=gran * max(bars, 1))
+        request = HistoricalCandleRequest(
+            instrument_id=inst.canonical_id,
+            timeframe=timeframe,
+            start=start,
+            end=end,
+            limit=bars,
+        )
+        return list(self.get_historical_candles(request))
+
     # --- latest quote ---
     def get_latest_quote(self, request: QuoteRequest) -> QuoteTick | None:
         inst = self._resolve_product(request.instrument_id)

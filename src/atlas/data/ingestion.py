@@ -8,7 +8,7 @@ market observations. It never places orders.
 
 from __future__ import annotations
 
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 from pathlib import Path
 
 from ..errors import AtlasError
@@ -60,10 +60,17 @@ class MarketDataService:
 
         raw = adapter.fetch(instrument.source_symbol, timeframe, bars)
         stamped = [
-            replace(
-                candle,
+            Candle(
                 symbol=instrument.id,
-                asset_class=instrument.asset_class,
+                timeframe=candle.timeframe,
+                timestamp=candle.open_time,
+                open=float(candle.open),
+                high=float(candle.high),
+                low=float(candle.low),
+                close=float(candle.close),
+                volume=float(candle.volume),
+                source=instrument.source,
+                asset_class=str(instrument.asset_class),
             )
             for candle in raw
         ]

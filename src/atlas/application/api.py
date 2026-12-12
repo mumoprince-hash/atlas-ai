@@ -101,16 +101,15 @@ class AppState:
         self.orchestration_store = OrchestrationStore(str(DATA_DIR / "orchestration" / "orchestration.db"))
 
         self.risk_gate = RiskGate(RiskConfig())
-        self.market_data = MarketDataService(adapters={})
-        self.intelligence = IntelligenceOrchestrator()
-        self.watchdog = Watchdog(orchestration_service=None)
-
         # M4.6: Coinbase public market-data provider (read-only, no auth)
         self.coinbase_adapter = CoinbaseExchangeAdapter()
         # M4.6: Coinbase WebSocket provider for live streaming
         self.coinbase_ws_adapter = CoinbaseWebSocketAdapter()
         self.provider_registry = ProviderRegistry()
         self.provider_registry.register(self.coinbase_adapter, name="coinbase")
+        self.market_data = MarketDataService(adapters={"coinbase": self.coinbase_adapter})
+        self.intelligence = IntelligenceOrchestrator()
+        self.watchdog = Watchdog(orchestration_service=None)
 
         # M4.6: Durable watchlist store (scoped to account_id)
         self.watchlist_store = WatchlistStore(DATA_DIR / "market_data" / "watchlists.db")
