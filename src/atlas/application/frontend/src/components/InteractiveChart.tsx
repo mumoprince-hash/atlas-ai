@@ -10,6 +10,7 @@ import {
 } from "lightweight-charts";
 import type { IChartApi, ISeriesApi, UTCTimestamp } from "lightweight-charts";
 import { sma, ema, rsi, macd, bollingerBands } from "../lib/indicators";
+import { api } from "../services/api";
 
 type CandleLike = { open_time: string; open: string; high: string; low: string; close: string; volume: string };
 
@@ -48,7 +49,6 @@ export function InteractiveChart({ candles, symbol, indicators, onToggleIndicato
   const [legend, setLegend] = useState<{ t?: string; o?: number; h?: number; l?: number; c?: number; v?: number } | null>(null);
 
   // ---- drawing state ----
-  const storageKey = useMemo(() => `atlas_drawings_${symbol}`, [symbol]);
   const [drawings, setDrawings] = useState<Drawing[]>([]);
   const [mode, setMode] = useState<DrawingMode>("drag");
   const [drawingColor, setDrawingColor] = useState<string>("#3b82f6");
@@ -56,22 +56,50 @@ export function InteractiveChart({ candles, symbol, indicators, onToggleIndicato
   const [dragTarget, setDragTarget] = useState<{ drawingId: string; pointIndex: number } | null>(null);
   const dragStartRef = useRef<{ x: number; y: number } | null>(null);
 
-  useEffect(() => {
-    try {
-      const raw = localStorage.getItem(storageKey);
-      if (raw) setDrawings(JSON.parse(raw));
-    } catch {
-      // ignore
-    }
-  }, [storageKey]);
+  type BackendDrawing = {
+    drawing_id: string;
+    instrument_id: string;
+    type: string;
+    points: { t: number; p: number }[];
+    color: string;
+    created_at: string;
+    updated_at: string;
+  };
 
+  const fromBackend = (d: BackendDrawing): Drawing => ({
+    id: d.drawing_id,
+    type: d.type as Drawing["type"],
+    points: d.points,
+    color: d.color,
+    createdAt: d.created_at,
+  });
+
+  // Load drawings for this instrument from the backend on mount.
   useEffect(() => {
-    try {
-      localStorage.setItem(storageKey, JSON.stringify(drawings));
-    } catch {
-      // ignore
-    }
-  }, [storageKey, drawings]);
+    (async () => {
+      try {
+        const res = await api.listDrawings(symbol);
+        setDrawings((res || []).map(fromBackend));
+      } catch {
+        // No drawings yet or backend unavailable; start empty.
+      }
+    })();
+  }, [symbol]);
+
+  // Persist drawings to the backend whenever they change.
+  useEffect(() => {
+    (async () => {
+      try {
+        for (const d of drawings) {
+          await api.upsertDrawing(symbol, d.id, d.type, d.points, d.color);
+        }
+      } catch {
+        // ignore transient backend errors
+      }
+    })();
+  }, [symbol, drawings]);
+
+
 
   // ---- sorted candle data ----
   const sorted = useMemo(() => {
@@ -256,7 +284,7 @@ export function InteractiveChart({ candles, symbol, indicators, onToggleIndicato
     return { x: svgP.x, y: svgP.y };
   }, []);
 
-  const handleSvgMouseDown = useCallback((e: React.MouseEvent<SVGSVGElement>) => {
+  const handleSvgMouseDown = useCallback(async (e: React.MouseEvent<SVGSVGElement>) => {
     if (mode === "drag") return;
     const svg = svgRef.current;
     if (!svg) return;
@@ -267,7 +295,17 @@ export function InteractiveChart({ candles, symbol, indicators, onToggleIndicato
     if (t === null || p === null) return;
 
     if (mode === "delete") {
-      setDrawings((prev) => prev.filter((d) => !d.points.some((pp) => Math.abs(pp.t - t) < 60 && Math.abs(pp.p - p) < 8)));
+      const toDelete = drawings.filter((d) =>
+        d.points.some((pp) => Math.abs(pp.t - t) < 60 && Math.abs(pp.p - p) < 8)
+      );
+      for (const d of toDelete) {
+        try {
+          await api.deleteDrawing(d.id);
+        } catch {
+          // ignore backend errors
+        }
+      }
+      setDrawings((prev) => prev.filter((d) => !toDelete.includes(d)));
       setMode("drag");
       return;
     }
@@ -335,11 +373,16 @@ export function InteractiveChart({ candles, symbol, indicators, onToggleIndicato
     setDragTarget({ drawingId, pointIndex });
   }, [drawings, pointToXY, svgPointFromEvent]);
 
-  const clearDrawings = useCallback(() => {
+  const clearDrawings = useCallback(async () => {
+    try {
+      await api.clearDrawings(symbol);
+    } catch {
+      // ignore backend errors; local state still clears
+    }
     setDrawings([]);
     setActiveDrawing(null);
     setMode("drag");
-  }, []);
+  }, [symbol]);
 
   // ---- render helpers ----
   const fibLevels = [0, 0.236, 0.382, 0.5, 0.618, 0.786, 1];

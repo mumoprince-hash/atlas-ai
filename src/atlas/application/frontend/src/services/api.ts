@@ -140,6 +140,63 @@ export const api = {
       { method: "POST" }
     ),
 
+  // Charts / drawings
+  listDrawings: (instrumentId: string) =>
+    apiRequest<Array<{
+      drawing_id: string;
+      instrument_id: string;
+      type: string;
+      points: { t: number; p: number }[];
+      color: string;
+      created_at: string;
+      updated_at: string;
+    }>>(`/charts/drawings?instrument_id=${encodeURIComponent(instrumentId)}`),
+
+  upsertDrawing: (
+    instrumentId: string,
+    drawingId: string | null,
+    type: string,
+    points: { t: number; p: number }[],
+    color: string
+  ) =>
+    drawingId
+      ? apiRequest<{
+          drawing_id: string;
+          instrument_id: string;
+          type: string;
+          points: { t: number; p: number }[];
+          color: string;
+          created_at: string;
+          updated_at: string;
+        }>(`/charts/drawings/${encodeURIComponent(drawingId)}`, {
+          method: "PUT",
+          body: JSON.stringify({ type, points, color }),
+        })
+      : apiRequest<{
+          drawing_id: string;
+          instrument_id: string;
+          type: string;
+          points: { t: number; p: number }[];
+          color: string;
+          created_at: string;
+          updated_at: string;
+        }>("/charts/drawings", {
+          method: "POST",
+          body: JSON.stringify({ instrument_id: instrumentId, type, points, color }),
+        }),
+
+  deleteDrawing: (drawingId: string) =>
+    apiRequest<{ deleted: boolean; drawing_id: string }>(
+      `/charts/drawings/${encodeURIComponent(drawingId)}`,
+      { method: "DELETE" }
+    ),
+
+  clearDrawings: (instrumentId: string) =>
+    apiRequest<{ deleted: number; instrument_id: string }>(
+      `/charts/drawings?instrument_id=${encodeURIComponent(instrumentId)}`,
+      { method: "DELETE" }
+    ),
+
   // Risk
   getRiskReport: (accountId: string) =>
     apiRequest<RiskReportResponse>(`/risk/${accountId}/report`),

@@ -48,6 +48,7 @@ from atlas.analytics.unified import UnifiedAnalyticsEngine
 from atlas.application.analysis_scheduler import AnalysisScheduler
 from atlas.application.auth import AuthenticatedUser, get_current_user
 from atlas.application.trader_profile import TraderProfileStore
+from atlas.application.drawing_store import DrawingStore
 from atlas.config import read_dotenv
 from atlas.data.ingestion import MarketDataService
 from atlas.execution.store import ExecutionStore, ExecutionStoreError
@@ -131,6 +132,8 @@ class AppState:
         self.watchlist_store = WatchlistStore(DATA_DIR / "market_data" / "watchlists.db")
         # M4.8 foundation: durable per-user trader profile (personalization)
         self.trader_profile_store = TraderProfileStore(DATA_DIR / "trader_profiles.db")
+        # M4.6+: durable chart drawing persistence (per owner/instrument)
+        self.drawing_store = DrawingStore(DATA_DIR / "market_data" / "drawings.db")
 
         self.orchestrator = OrchestratorService(
             store=self.orchestration_store,
@@ -2262,6 +2265,127 @@ async def put_trader_profile(
 
     profile = app_state.trader_profile_store.update(_profile_user_id(user), **changes)
     return TraderProfileResponse(**profile.to_dict())
+
+
+# ---------------------------------------------------------------------------
+# Chart drawing persistence (M4.6+)
+# ---------------------------------------------------------------------------
+
+class DrawingPoint(BaseModel):
+    t: int  # unix seconds
+    p: float  # price
+
+
+class DrawingCreate(BaseModel):
+    instrument_id: str
+    type: str  # trendline | horizontal | rectangle | fibonacci
+    points: list[DrawingPoint]
+    color: str = "#3b82f6"
+
+
+class DrawingUpdate(BaseModel):
+    type: str | None = None
+    points: list[DrawingPoint] | None = None
+    color: str | None = None
+
+
+class DrawingResponse(BaseModel):
+    drawing_id: str
+    owner_id: str
+    instrument_id: str
+    type: str
+    points: list[dict[str, Any]]
+    color: str
+    created_at: str
+    updated_at: str
+
+
+def _drawing_owner_id(user: AuthenticatedUser | None) -> str:
+    if user is not None:
+        return user.id
+    return "default"
+
+
+@app.get("/charts/drawings", response_model=list[DrawingResponse])
+async def list_drawings(
+    instrument_id: str,
+    user: AuthenticatedUser | None = Depends(get_current_user),
+) -> list[DrawingResponse]:
+    """List saved drawings for an instrument, owned by the current user."""
+    owner_id = _drawing_owner_id(user)
+    drawings = app_state.drawing_store.list_drawings(owner_id, instrument_id)
+    return [DrawingResponse(**d.to_dict()) for d in drawings]
+
+
+@app.post("/charts/drawings", response_model=DrawingResponse)
+async def create_drawing(
+    request: DrawingCreate,
+    user: AuthenticatedUser | None = Depends(get_current_user),
+) -> DrawingResponse:
+    """Create a new drawing for an instrument."""
+    owner_id = _drawing_owner_id(user)
+    drawing = app_state.drawing_store.upsert_drawing(
+        owner_id=owner_id,
+        instrument_id=request.instrument_id,
+        drawing_id=None,
+        type=request.type,
+        points=[p.model_dump() for p in request.points],
+        color=request.color,
+    )
+    return DrawingResponse(**drawing.to_dict())
+
+
+@app.put("/charts/drawings/{drawing_id}", response_model=DrawingResponse)
+async def update_drawing(
+    drawing_id: str,
+    request: DrawingUpdate,
+    user: AuthenticatedUser | None = Depends(get_current_user),
+) -> DrawingResponse:
+    """Update an existing drawing (owned by the current user)."""
+    owner_id = _drawing_owner_id(user)
+    existing = app_state.drawing_store.get_drawing(drawing_id)
+    if existing is None:
+        raise HTTPException(status_code=404, detail=f"drawing not found: {drawing_id}")
+    if existing.owner_id != owner_id:
+        raise HTTPException(status_code=403, detail="drawing not owned by current user")
+
+    drawing = app_state.drawing_store.upsert_drawing(
+        owner_id=owner_id,
+        instrument_id=existing.instrument_id,
+        drawing_id=drawing_id,
+        type=request.type if request.type is not None else existing.type,
+        points=(
+            [p.model_dump() for p in request.points]
+            if request.points is not None
+            else existing.points
+        ),
+        color=request.color if request.color is not None else existing.color,
+    )
+    return DrawingResponse(**drawing.to_dict())
+
+
+@app.delete("/charts/drawings/{drawing_id}", response_model=dict[str, Any])
+async def delete_drawing(
+    drawing_id: str,
+    user: AuthenticatedUser | None = Depends(get_current_user),
+) -> dict[str, Any]:
+    """Delete a drawing owned by the current user."""
+    owner_id = _drawing_owner_id(user)
+    deleted = app_state.drawing_store.delete_drawing(drawing_id, owner_id)
+    if not deleted:
+        raise HTTPException(status_code=404, detail=f"drawing not found or not owned: {drawing_id}")
+    return {"deleted": True, "drawing_id": drawing_id}
+
+
+@app.delete("/charts/drawings", response_model=dict[str, Any])
+async def clear_drawings(
+    instrument_id: str,
+    user: AuthenticatedUser | None = Depends(get_current_user),
+) -> dict[str, Any]:
+    """Delete all drawings for an instrument owned by the current user."""
+    owner_id = _drawing_owner_id(user)
+    count = app_state.drawing_store.delete_all_for_instrument(owner_id, instrument_id)
+    return {"deleted": count, "instrument_id": instrument_id}
 
 
 # ---------------------------------------------------------------------------
