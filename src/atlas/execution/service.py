@@ -22,7 +22,7 @@ from .models import (
     ExecutionStatus,
     utc_now_iso,
 )
-from .store import ExecutionStore
+from .store import ExecutionStore, ExecutionStoreError
 
 
 def _id(prefix: str) -> str:
@@ -276,6 +276,26 @@ class PaperExecutionIntegrationService:
             self._event(rec, "LEDGER_LINK_FAILED", {"error": str(e), "order_id": rec.order_id})
             rec = self._set_status(rec, ExecutionStatus.RECONCILIATION_REQUIRED, rejection_reason=f"ledger_link_failed:{e}")
             return rec
+        return rec
+
+    def cancel_order(self, execution_id: str, *, reason: str = "cancelled by user") -> ExecutionRecord:
+        """Cancel an open order by execution id. Fail closed if the order is not cancellable."""
+        rec = self.execution_store.get_execution(execution_id)
+        if rec is None:
+            raise ExecutionStoreError(f"execution not found: {execution_id}")
+        if rec.order_id is None:
+            # No order was ever submitted to the paper engine; nothing to cancel.
+            return self._set_status(rec, ExecutionStatus.ORDER_CANCELLED, rejection_reason="no order submitted")
+        if rec.status in {ExecutionStatus.ORDER_FILLED, ExecutionStatus.ORDER_CANCELLED}:
+            return rec  # already terminal; idempotent
+        try:
+            self.paper_engine.cancel_order(rec.account_id, rec.order_id, reason=reason)
+        except Exception as e:  # noqa: BLE001 - fail closed on cancel boundary
+            rec = self._update(rec, rejection_reason=f"cancel_failed:{e}")
+            self._event(rec, "CANCEL_FAILED", {"error": str(e), "order_id": rec.order_id})
+            return self._set_status(rec, ExecutionStatus.RECONCILIATION_REQUIRED, rejection_reason=f"cancel_failed:{e}")
+        rec = self._set_status(rec, ExecutionStatus.ORDER_CANCELLED)
+        self._event(rec, "ORDER_CANCELLED", {"order_id": rec.order_id, "reason": reason})
         return rec
 
     # ------------------------------------------------------------------

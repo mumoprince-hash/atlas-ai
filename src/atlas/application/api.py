@@ -50,7 +50,7 @@ from atlas.application.auth import AuthenticatedUser, get_current_user
 from atlas.application.trader_profile import TraderProfileStore
 from atlas.config import read_dotenv
 from atlas.data.ingestion import MarketDataService
-from atlas.execution.store import ExecutionStore
+from atlas.execution.store import ExecutionStore, ExecutionStoreError
 from atlas.intelligence.ensemble import IntelligenceOrchestrator
 from atlas.ledger.service import LedgerService
 from atlas.ledger.store import LedgerStore
@@ -836,6 +836,24 @@ async def list_executions(account_id: str) -> list[dict[str, Any]]:
         }
         for e in executions
     ]
+
+
+@app.post("/executions/{execution_id}/cancel", response_model=ExecutionResponse)
+async def cancel_order(execution_id: str) -> ExecutionResponse:
+    """Cancel an open paper order by execution id. Fail closed."""
+    try:
+        exec_rec = app_state.execution_service.cancel_order(execution_id)
+    except ExecutionStoreError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    return ExecutionResponse(
+        execution_id=exec_rec.execution_id,
+        proposal_id=exec_rec.proposal_id,
+        status=exec_rec.status.value,
+        order_id=exec_rec.order_id,
+        risk_approved=exec_rec.risk_approved,
+        risk_reason=exec_rec.risk_reason,
+        rejection_reason=exec_rec.rejection_reason,
+    )
 
 
 # ---------------------------------------------------------------------------

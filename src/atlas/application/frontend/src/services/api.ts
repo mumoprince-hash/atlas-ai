@@ -134,6 +134,12 @@ export const api = {
       }>
     >(`/executions/${accountId}`),
 
+  cancelOrder: (executionId: string) =>
+    apiRequest<ExecutionResponse>(
+      `/executions/${encodeURIComponent(executionId)}/cancel`,
+      { method: "POST" }
+    ),
+
   // Risk
   getRiskReport: (accountId: string) =>
     apiRequest<RiskReportResponse>(`/risk/${accountId}/report`),
