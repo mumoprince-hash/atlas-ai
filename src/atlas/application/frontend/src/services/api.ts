@@ -283,6 +283,92 @@ export const api = {
   listEconomicCurrencies: () =>
     apiRequest<Array<string>>("/economic-calendar/currencies"),
 
+  // Price alerts
+  listAlerts: (params?: {
+    instrument_id?: string;
+    triggered?: boolean;
+  }) => {
+    const qs = new URLSearchParams();
+    if (params?.instrument_id) qs.set("instrument_id", params.instrument_id);
+    if (params?.triggered !== undefined) qs.set("triggered", String(params.triggered));
+    const q = qs.toString();
+    return apiRequest<Array<{
+      alert_id: string;
+      owner_id: string;
+      instrument_id: string;
+      symbol: string;
+      asset_class: string;
+      direction: string;
+      trigger_price: number;
+      triggered: boolean;
+      triggered_at: string | null;
+      created_at: string;
+      updated_at: string;
+    }>>(`/alerts${q ? "?" + q : ""}`);
+  },
+  createAlert: (payload: {
+    instrument_id: string;
+    symbol: string;
+    asset_class: string;
+    direction: "above" | "below";
+    trigger_price: number;
+  }) =>
+    apiRequest<{
+      alert_id: string;
+      owner_id: string;
+      instrument_id: string;
+      symbol: string;
+      asset_class: string;
+      direction: string;
+      trigger_price: number;
+      triggered: boolean;
+      triggered_at: string | null;
+      created_at: string;
+      updated_at: string;
+    }>("/alerts", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+  updateAlert: (alertId: string, payload: {
+    direction?: "above" | "below";
+    trigger_price?: number;
+  }) =>
+    apiRequest<{
+      alert_id: string;
+      owner_id: string;
+      instrument_id: string;
+      symbol: string;
+      asset_class: string;
+      direction: string;
+      trigger_price: number;
+      triggered: boolean;
+      triggered_at: string | null;
+      created_at: string;
+      updated_at: string;
+    }>(`/alerts/${encodeURIComponent(alertId)}`, {
+      method: "PUT",
+      body: JSON.stringify(payload),
+    }),
+  deleteAlert: (alertId: string) =>
+    apiRequest<{ deleted: boolean; alert_id: string }>(
+      `/alerts/${encodeURIComponent(alertId)}`,
+      { method: "DELETE" }
+    ),
+  checkAlerts: () =>
+    apiRequest<Array<{
+      alert_id: string;
+      owner_id: string;
+      instrument_id: string;
+      symbol: string;
+      asset_class: string;
+      direction: string;
+      trigger_price: number;
+      triggered: boolean;
+      triggered_at: string | null;
+      created_at: string;
+      updated_at: string;
+    }>>("/alerts/check"),
+
   // Risk
   getRiskReport: (accountId: string) =>
     apiRequest<RiskReportResponse>(`/risk/${accountId}/report`),

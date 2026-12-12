@@ -11,6 +11,7 @@ import { AiIntelligencePage } from "./pages/AiIntelligencePage";
 import { OpportunityScannerPage } from "./pages/OpportunityScannerPage";
 import { TraderProfilePage } from "./pages/TraderProfilePage";
 import { EconomicCalendarPage } from "./pages/EconomicCalendarPage";
+import { AlertsPage } from "./pages/AlertsPage";
 import { ResearchLabPage } from "./pages/ResearchLabPage";
 import { PortfolioPage } from "./pages/PortfolioPage";
 import { RiskCommandPage } from "./pages/RiskCommandPage";
@@ -42,6 +43,7 @@ function AppShell() {
                     <Route path="/opportunities" element={<OpportunityScannerPage />} />
                     <Route path="/profile" element={<TraderProfilePage />} />
                     <Route path="/calendar" element={<EconomicCalendarPage />} />
+                    <Route path="/alerts" element={<AlertsPage />} />
                     <Route path="/research" element={<ResearchLabPage />} />
                     <Route path="/portfolio" element={<PortfolioPage />} />
                     <Route path="/risk" element={<RiskCommandPage />} />

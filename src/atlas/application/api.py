@@ -50,6 +50,7 @@ from atlas.application.auth import AuthenticatedUser, get_current_user
 from atlas.application.trader_profile import TraderProfileStore
 from atlas.application.drawing_store import DrawingStore
 from atlas.application.economic_calendar import EconomicCalendarStore
+from atlas.application.alert_store import AlertStore
 from atlas.config import read_dotenv
 from atlas.data.ingestion import MarketDataService
 from atlas.execution.store import ExecutionStore, ExecutionStoreError
@@ -138,6 +139,8 @@ class AppState:
         # M4.7: economic calendar (Forex sessions) - honest empty until a paid
         # news/calendar feed is wired.
         self.economic_calendar_store = EconomicCalendarStore(DATA_DIR / "market_data" / "economic_calendar.db")
+        # M4.7: price alerts - durable per-user price trigger alerts
+        self.alert_store = AlertStore(DATA_DIR / "market_data" / "alerts.db")
 
         self.orchestrator = OrchestratorService(
             store=self.orchestration_store,
@@ -2504,6 +2507,144 @@ async def economic_calendar_currencies() -> list[str]:
     """Return currencies that have at least one scheduled event."""
     events = app_state.economic_calendar_store.list_events(limit=1000)
     return sorted({e.currency for e in events})
+
+
+# ---------------------------------------------------------------------------
+# Price alerts (M4.7)
+# ---------------------------------------------------------------------------
+
+class PriceAlertCreate(BaseModel):
+    instrument_id: str
+    symbol: str
+    asset_class: str
+    direction: str  # "above" or "below"
+    trigger_price: float
+
+
+class PriceAlertUpdate(BaseModel):
+    direction: str | None = None
+    trigger_price: float | None = None
+
+
+class PriceAlertResponse(BaseModel):
+    alert_id: str
+    owner_id: str
+    instrument_id: str
+    symbol: str
+    asset_class: str
+    direction: str
+    trigger_price: float
+    triggered: bool
+    triggered_at: str | None
+    created_at: str
+    updated_at: str
+
+
+def _alert_owner_id(user: AuthenticatedUser | None) -> str:
+    if user is not None:
+        return user.id
+    return "default"
+
+
+@app.get("/alerts", response_model=list[PriceAlertResponse])
+async def list_alerts(
+    instrument_id: str | None = None,
+    triggered: bool | None = None,
+    user: AuthenticatedUser | None = Depends(get_current_user),
+) -> list[PriceAlertResponse]:
+    """List price alerts for the current user."""
+    owner_id = _alert_owner_id(user)
+    alerts = app_state.alert_store.get_alerts(owner_id, instrument_id=instrument_id, triggered=triggered)
+    return [PriceAlertResponse(**a.to_dict()) for a in alerts]
+
+
+@app.post("/alerts", response_model=PriceAlertResponse)
+async def create_alert(request: PriceAlertCreate, user: AuthenticatedUser | None = Depends(get_current_user)) -> PriceAlertResponse:
+    """Create a new price alert."""
+    owner_id = _alert_owner_id(user)
+    alert = app_state.alert_store.create_alert(
+        owner_id=owner_id,
+        instrument_id=request.instrument_id,
+        symbol=request.symbol,
+        asset_class=request.asset_class,
+        direction=request.direction,
+        trigger_price=request.trigger_price,
+    )
+    return PriceAlertResponse(**alert.to_dict())
+
+
+@app.put("/alerts/{alert_id}", response_model=PriceAlertResponse)
+async def update_alert(
+    alert_id: str,
+    request: PriceAlertUpdate,
+    user: AuthenticatedUser | None = Depends(get_current_user),
+) -> PriceAlertResponse:
+    """Update an existing alert."""
+    owner_id = _alert_owner_id(user)
+    alert = app_state.alert_store.update_alert(
+        alert_id=alert_id,
+        owner_id=owner_id,
+        direction=request.direction,
+        trigger_price=request.trigger_price,
+    )
+    return PriceAlertResponse(**alert.to_dict())
+
+
+@app.delete("/alerts/{alert_id}", response_model=dict[str, Any])
+async def delete_alert(alert_id: str, user: AuthenticatedUser | None = Depends(get_current_user)) -> dict[str, Any]:
+    """Delete a price alert."""
+    owner_id = _alert_owner_id(user)
+    deleted = app_state.alert_store.delete_alert(alert_id, owner_id)
+    if not deleted:
+        raise HTTPException(status_code=404, detail=f"alert not found or not owned: {alert_id}")
+    return {"deleted": True, "alert_id": alert_id}
+
+
+@app.get("/alerts/check", response_model=list[PriceAlertResponse])
+async def check_alerts(user: AuthenticatedUser | None = Depends(get_current_user)) -> list[PriceAlertResponse]:
+    """Check all untriggered alerts against current market prices.
+
+    Fires any alert whose trigger condition is met by the latest quote.
+    Returns the list of newly triggered alerts.
+    """
+    from atlas.market_data.interfaces import QuoteRequest
+
+    owner_id = _alert_owner_id(user)
+    alerts = app_state.alert_store.get_alerts(owner_id, triggered=False)
+    newly_triggered: list[PriceAlertResponse] = []
+
+    for alert in alerts:
+        quote = None
+        # Try each registered provider for a quote on this instrument
+        for rec in app_state.provider_registry.list():
+            try:
+                q = rec.provider.get_latest_quote(QuoteRequest(instrument_id=alert.instrument_id))
+                if q is not None:
+                    quote = q
+                    break
+            except Exception:
+                continue
+
+        if quote is None:
+            continue
+
+        current_price = float(quote.last or quote.bid or quote.ask or 0)
+        if current_price <= 0:
+            continue
+
+        triggered = False
+        if alert.direction == "above" and current_price >= alert.trigger_price:
+            triggered = True
+        elif alert.direction == "below" and current_price <= alert.trigger_price:
+            triggered = True
+
+        if triggered:
+            app_state.alert_store.mark_triggered(alert.alert_id)
+            updated = app_state.alert_store.get_alert(alert.alert_id)
+            if updated:
+                newly_triggered.append(PriceAlertResponse(**updated.to_dict()))
+
+    return newly_triggered
 
 
 # ---------------------------------------------------------------------------
