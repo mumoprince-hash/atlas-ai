@@ -607,4 +607,139 @@ export const api = {
       open_utc: string | null;
       close_utc: string | null;
     }>>("/market/sessions"),
+
+  // ----------------------------------------------------------------------
+  // Elite parity (G1 charting / G2 agent / G3 breadth / G4 sandbox broker)
+  // ----------------------------------------------------------------------
+  getEliteStatus: () =>
+    apiRequest<{
+      llm_available: boolean;
+      llm_model: string | null;
+      paper_trading: string;
+      sandbox_broker: string;
+      broker_status: string;
+      brokers: Array<{ name: string; available: boolean; reason: string | null; base_url: string | null }>;
+    }>("/elite/status"),
+
+  listEliteIndicators: () =>
+    apiRequest<{
+      count: number;
+      indicators: Array<{ name: string; kind: string; default_params: Record<string, unknown> }>;
+    }>("/elite/indicators"),
+
+  getScreener: (filters?: Record<string, string | number | boolean | undefined>) => {
+    const qs = new URLSearchParams();
+    if (filters) {
+      for (const [k, v] of Object.entries(filters)) {
+        if (v !== undefined && v !== null && v !== "") qs.set(k, String(v));
+      }
+    }
+    const q = qs.toString();
+    return apiRequest<{ count: number; matches: Array<Record<string, unknown>> }>(`/elite/screener${q ? "?" + q : ""}`);
+  },
+
+  getEliteNews: (params?: { page?: number; page_size?: number; feed?: string }) => {
+    const qs = new URLSearchParams();
+    if (params?.page) qs.set("page", String(params.page));
+    if (params?.page_size) qs.set("page_size", String(params.page_size));
+    if (params?.feed) qs.set("feed", params.feed);
+    const q = qs.toString();
+    return apiRequest<{ items: Array<Record<string, unknown>>; page: number; page_size: number; total: number }>(`/elite/news${q ? "?" + q : ""}`);
+  },
+
+  getPaperPerformance: (accountId: string) =>
+    apiRequest<Record<string, unknown>>(`/elite/paper/${encodeURIComponent(accountId)}/performance`),
+
+  agentAnalyze: (payload: {
+    symbol: string;
+    candles?: Array<{ open: number; high: number; low: number; close: number; volume?: number }>;
+    fast?: number;
+    slow?: number;
+  }) =>
+    apiRequest<Record<string, unknown>>("/elite/agent/analyze", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+
+  getBrokerStatus: () =>
+    apiRequest<{
+      paper_trading: string;
+      sandbox_broker: string;
+      brokers: Array<{ name: string; available: boolean; reason: string | null; base_url: string | null }>;
+    }>("/elite/broker/status"),
+
+  submitBrokerOrder: (payload: {
+    account_id: string;
+    broker?: string;
+    symbol: string;
+    side: string;
+    order_type?: string;
+    quantity: number;
+    entry_price?: number;
+    limit_price?: number;
+    stop_loss_price?: number;
+    reference_price?: number;
+    client_order_id?: string;
+  }) =>
+    apiRequest<{
+      submitted: boolean;
+      reason: string;
+      risk_approved: boolean;
+      max_allowed_loss: number;
+      broker: string | null;
+      risk_reason: string | null;
+      order: {
+        id: string; symbol: string; side: string; order_type: string; quantity: number;
+        filled_quantity: number; status: string; limit_price: number | null;
+        stop_price: number | null; created_at: string;
+      } | null;
+    }>("/elite/broker/orders", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
 };
+
+/**
+ * Stream the strategy-agent analysis over SSE (POST /elite/agent/stream).
+ * Yields parsed event payloads: { stage, message, timestamp } for stage
+ * events, { stage: "result", data } for the final result, and
+ * { stage: "heartbeat" } keep-alives.
+ */
+export async function* streamAgent(
+  payload: {
+    symbol: string;
+    candles?: Array<{ open: number; high: number; low: number; close: number; volume?: number }>;
+    fast?: number;
+    slow?: number;
+  }
+): AsyncGenerator<Record<string, unknown>, void, unknown> {
+  const authHeaders = await getAuthHeaders();
+  const response = await fetch(`${API_BASE}/elite/agent/stream`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json", ...authHeaders },
+    body: JSON.stringify(payload),
+  });
+  if (!response.ok || !response.body) {
+    const text = await response.text().catch(() => "");
+    throw new Error(`SSE error ${response.status}: ${text || response.statusText}`);
+  }
+  const reader = response.body.getReader();
+  const decoder = new TextDecoder();
+  let buffer = "";
+  while (true) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    buffer += decoder.decode(value, { stream: true });
+    const parts = buffer.split("\n\n");
+    buffer = parts.pop() ?? "";
+    for (const part of parts) {
+      const line = part.split("\n").find((l) => l.startsWith("data: "));
+      if (!line) continue;
+      try {
+        yield JSON.parse(line.slice(6));
+      } catch {
+        // ignore malformed frames
+      }
+    }
+  }
+}

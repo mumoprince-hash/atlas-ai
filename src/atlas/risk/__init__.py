@@ -19,7 +19,7 @@ class RiskDecision:
 
 
 class RiskGate:
-    # Independent paper-mode risk gate; starter control, not a complete portfolio system.
+    # Independent risk gate; authoritative over every order path (paper + sandbox).
     def __init__(self, config: RiskConfig):
         self.config = config
 
@@ -31,7 +31,9 @@ class RiskGate:
         mode: str = "paper",
     ) -> RiskDecision:
         max_loss = max(0.0, current_equity * self.config.max_risk_per_trade_pct)
-        if mode != "paper":
+        # Only paper and sandbox/testnet are permitted this round. "live" and any
+        # other mode are rejected (reason string kept stable for callers/tests).
+        if mode not in ("paper", "sandbox"):
             return RiskDecision(
                 False, "This starter only permits paper trading.", max_loss
             )
@@ -54,4 +56,6 @@ class RiskGate:
             return RiskDecision(
                 False, "Proposed loss exceeds per-trade limit.", max_loss
             )
+        if mode == "sandbox":
+            return RiskDecision(True, "Approved for sandbox broker.", max_loss)
         return RiskDecision(True, "Approved for simulation only.", max_loss)

@@ -9,7 +9,22 @@ import {
   CrosshairMode,
 } from "lightweight-charts";
 import type { IChartApi, ISeriesApi, UTCTimestamp } from "lightweight-charts";
-import { sma, ema, rsi, macd, bollingerBands } from "../lib/indicators";
+import {
+  sma,
+  ema,
+  rsi,
+  macd,
+  bollingerBands,
+  atr,
+  donchian,
+  stochastic,
+  adx,
+  ichimoku,
+  obv,
+  vwap,
+  williamsR,
+  type IndicatorCandle,
+} from "../lib/indicators";
 import { api } from "../services/api";
 
 type CandleLike = { open_time: string; open: string; high: string; low: string; close: string; volume: string };
@@ -40,8 +55,8 @@ export interface InteractiveChartProps {
 
 export function InteractiveChart({ candles, symbol, indicators, onToggleIndicator, INDICATORS }: InteractiveChartProps) {
   const mainRef = useRef<HTMLDivElement | null>(null);
-  const rsiRef = useRef<HTMLDivElement | null>(null);
-  const macdRef = useRef<HTMLDivElement | null>(null);
+  const panesRef = useRef<HTMLDivElement | null>(null);
+  const paneChartsRef = useRef<IChartApi[]>([]);
   const mainChartRef = useRef<IChartApi | null>(null);
   const candleRef = useRef<ISeriesApi<"Candlestick"> | null>(null);
   const volumeRef = useRef<ISeriesApi<"Histogram"> | null>(null);
@@ -157,84 +172,163 @@ export function InteractiveChart({ candles, symbol, indicators, onToggleIndicato
     return () => { ro.disconnect(); chart.remove(); mainChartRef.current = null; candleRef.current = null; volumeRef.current = null; };
   }, []);
 
-  // ---- indicators ----
+  // ---- indicators (13-indicator registry, mirrored from backend) ----
+  const indCandles: IndicatorCandle[] = useMemo(
+    () => sorted.map((c) => ({ high: c.high, low: c.low, close: c.close, volume: c.volume })),
+    [sorted]
+  );
   const closes = useMemo(() => sorted.map((c) => c.close), [sorted]);
-  const sma20 = useMemo(() => sma(closes, 20), [closes]);
-  const ema50 = useMemo(() => ema(closes, 50), [closes]);
-  const bb = useMemo(() => bollingerBands(closes, 20, 2), [closes]);
-  const rsi14 = useMemo(() => rsi(closes, 14), [closes]);
-  const md = useMemo(() => macd(closes), [closes]);
 
-  const buildOverlay = useCallback((id: string): { time: UTCTimestamp; value: number }[] => {
-    const arr =
-      id === "sma20" ? sma20 :
-      id === "ema50" ? ema50 :
-      id === "bb20.upper" ? bb.upper :
-      id === "bb20.middle" ? bb.middle :
-      id === "bb20.lower" ? bb.lower :
-      [];
-    return sorted.map((c, i) => ({ time: c.time, value: arr[i] ?? NaN })).filter((d) => !Number.isNaN(d.value));
-  }, [sorted, sma20, ema50, bb]);
+  const ind = useMemo(() => {
+    return {
+      sma: sma(closes, 20),
+      ema: ema(closes, 20),
+      bollinger: bollingerBands(closes, 20, 2),
+      rsi: rsi(closes, 14),
+      macd: macd(closes),
+      atr: atr(indCandles, 14),
+      donchian: donchian(indCandles, 20),
+      stochastic: stochastic(indCandles, 14, 3),
+      adx: adx(indCandles, 14),
+      ichimoku: ichimoku(indCandles),
+      obv: obv(indCandles),
+      vwap: vwap(indCandles),
+      williams_r: williamsR(indCandles, 14),
+    };
+  }, [closes, indCandles]);
 
+  type OverlayLine = { subId: string; values: number[]; color: string };
+  const overlayLines = useMemo((): Record<string, OverlayLine[]> => {
+    return {
+      sma: [{ subId: "sma", values: ind.sma, color: "#3b82f6" }],
+      ema: [{ subId: "ema", values: ind.ema, color: "#a855f7" }],
+      bollinger: [
+        { subId: "bb.upper", values: ind.bollinger.upper, color: "#94a3b8" },
+        { subId: "bb.middle", values: ind.bollinger.middle, color: "#6366f1" },
+        { subId: "bb.lower", values: ind.bollinger.lower, color: "#94a3b8" },
+      ],
+      donchian: [
+        { subId: "dc.upper", values: ind.donchian.upper, color: "#f59e0b" },
+        { subId: "dc.middle", values: ind.donchian.middle, color: "#fbbf24" },
+        { subId: "dc.lower", values: ind.donchian.lower, color: "#f59e0b" },
+      ],
+      ichimoku: [
+        { subId: "ic.tenkan", values: ind.ichimoku.tenkan, color: "#ef4444" },
+        { subId: "ic.kijun", values: ind.ichimoku.kijun, color: "#3b82f6" },
+        { subId: "ic.senkou_a", values: ind.ichimoku.senkou_a, color: "#22c55e" },
+        { subId: "ic.senkou_b", values: ind.ichimoku.senkou_b, color: "#a855f7" },
+        { subId: "ic.chikou", values: ind.ichimoku.chikou, color: "#64748b" },
+      ],
+      vwap: [{ subId: "vwap", values: ind.vwap, color: "#f59e0b" }],
+    };
+  }, [ind]);
+
+  const buildOverlay = useCallback(
+    (values: number[]): { time: UTCTimestamp; value: number }[] =>
+      sorted
+        .map((c, i) => ({ time: c.time, value: values[i] ?? NaN }))
+        .filter((d) => !Number.isNaN(d.value)),
+    [sorted]
+  );
+
+  // Render overlay indicators on the main chart.
   useEffect(() => {
     const chart = mainChartRef.current;
     if (!chart || !candleRef.current) return;
     overlaysRef.current.forEach((o) => { try { chart.removeSeries(o.series); } catch { } });
     overlaysRef.current = [];
+    const overlayIds = new Set(INDICATORS.filter((i) => i.kind === "overlay").map((i) => i.id));
     for (const id of indicators) {
-      if (id === "rsi14" || id === "macd") continue;
-      const ids = id === "bb20" ? ["bb20.upper", "bb20.middle", "bb20.lower"] : [id];
-      const colors: Record<string, string> = { sma20: "#3b82f6", ema50: "#a855f7", "bb20.upper": "#94a3b8", "bb20.middle": "#6366f1", "bb20.lower": "#94a3b8" };
-      for (const sub of ids) {
-        const series = chart.addSeries(LineSeries, { color: colors[sub] || "#94a3b8", lineWidth: 1 });
-        series.setData(buildOverlay(sub));
-        overlaysRef.current.push({ id: sub, series });
+      if (!overlayIds.has(id)) continue;
+      const lines = overlayLines[id] || [];
+      for (const line of lines) {
+        const series = chart.addSeries(LineSeries, { color: line.color, lineWidth: 1 });
+        series.setData(buildOverlay(line.values));
+        overlaysRef.current.push({ id: line.subId, series });
       }
     }
-  }, [sorted, indicators, buildOverlay]);
+  }, [sorted, indicators, INDICATORS, overlayLines, buildOverlay]);
 
-  // ---- RSI pane ----
+  // Render a separate pane chart for each active pane indicator.
   useEffect(() => {
-    if (!rsiRef.current || !indicators.includes("rsi14")) return;
-    const el = rsiRef.current;
-    const chart = createChart(el, {
-      autoSize: true, height: 120,
-      layout: { background: { type: ColorType.Solid, color: "transparent" }, textColor: "#94a3b8", fontSize: 11 },
+    const container = panesRef.current;
+    if (!container) return;
+    // dispose previous pane charts
+    paneChartsRef.current.forEach((ch) => { try { ch.remove(); } catch { } });
+    paneChartsRef.current = [];
+    while (container.firstChild) container.removeChild(container.firstChild);
+
+    const activePanes = INDICATORS.filter((i) => i.kind === "pane" && indicators.includes(i.id));
+    if (activePanes.length === 0) return;
+
+    const baseOpts = {
+      autoSize: true,
+      height: 110,
+      layout: { background: { type: ColorType.Solid, color: "transparent" }, textColor: "#94a3b8", fontSize: 10 } as const,
       grid: { vertLines: { color: "rgba(255,255,255,0.04)" }, horzLines: { color: "rgba(255,255,255,0.04)" } },
       rightPriceScale: { borderColor: "rgba(255,255,255,0.08)" },
       timeScale: { borderColor: "rgba(255,255,255,0.08)", visible: false },
       crosshair: { mode: CrosshairMode.Normal },
-      handleScroll: { pressedMouseMove: false, mouseWheel: false }, handleScale: { mouseWheel: false, axisPressedMouseMove: false, pinch: false },
-    });
-    const series = chart.addSeries(HistogramSeries, { color: "#3b82f6" });
-    series.setData(rsi14.map((v, i) => ({ time: sorted[i].time, value: v })));
-    chart.timeScale().fitContent();
-    return () => { try { chart.remove(); } catch { } };
-  }, [sorted, rsi14, indicators]);
+      handleScroll: { pressedMouseMove: false, mouseWheel: false },
+      handleScale: { mouseWheel: false, axisPressedMouseMove: false, pinch: false },
+    };
+    const toData = (values: number[]) =>
+      sorted
+        .map((c, i) => ({ time: c.time, value: values[i] ?? NaN }))
+        .filter((d) => !Number.isNaN(d.value));
 
-  // ---- MACD pane ----
-  useEffect(() => {
-    if (!macdRef.current || !indicators.includes("macd")) return;
-    const el = macdRef.current;
-    const chart = createChart(el, {
-      autoSize: true, height: 120,
-      layout: { background: { type: ColorType.Solid, color: "transparent" }, textColor: "#94a3b8", fontSize: 11 },
-      grid: { vertLines: { color: "rgba(255,255,255,0.04)" }, horzLines: { color: "rgba(255,255,255,0.04)" } },
-      rightPriceScale: { borderColor: "rgba(255,255,255,0.08)" },
-      timeScale: { borderColor: "rgba(255,255,255,0.08)", visible: false },
-      crosshair: { mode: CrosshairMode.Normal },
-      handleScroll: { pressedMouseMove: false, mouseWheel: false }, handleScale: { mouseWheel: false, axisPressedMouseMove: false, pinch: false },
-    });
-    const hist = chart.addSeries(HistogramSeries, { priceScaleId: "" });
-    const macdLine = chart.addSeries(LineSeries, { color: "#3b82f6", lineWidth: 1 });
-    const sigLine = chart.addSeries(LineSeries, { color: "#ef4444", lineWidth: 1 });
-    const hData = sorted.map((c, i) => ({ time: c.time, value: md.histogram[i] ?? NaN, color: (md.histogram[i] ?? 0) >= 0 ? "rgba(59,130,246,0.5)" : "rgba(239,68,68,0.5)" }));
-    hist.setData(hData.filter((d) => !Number.isNaN(d.value)));
-    macdLine.setData(md.macdLine.map((v, i) => ({ time: sorted[i].time, value: v })).filter((d) => !Number.isNaN(d.value)));
-    sigLine.setData(md.signalLine.map((v, i) => ({ time: sorted[i].time, value: v })).filter((d) => !Number.isNaN(d.value)));
-    chart.timeScale().fitContent();
-    return () => { try { chart.remove(); } catch { } };
-  }, [sorted, md, indicators]);
+    for (const spec of activePanes) {
+      const wrap = document.createElement("div");
+      wrap.style.height = "110px";
+      wrap.style.position = "relative";
+      const label = document.createElement("div");
+      label.textContent = spec.label;
+      label.style.cssText =
+        "position:absolute;top:2px;left:6px;font-size:10px;color:#94a3b8;z-index:2;pointer-events:none;font-weight:600;";
+      wrap.appendChild(label);
+      container.appendChild(wrap);
+      const chart = createChart(wrap, baseOpts);
+      paneChartsRef.current.push(chart);
+      const plotLine = (values: number[], color: string, width: 1 | 2 | 3 | 4 = 1) => {
+        const s = chart.addSeries(LineSeries, { color, lineWidth: width });
+        s.setData(toData(values));
+      };
+      const plotHist = (values: number[], color: string) => {
+        const s = chart.addSeries(HistogramSeries, { color });
+        s.setData(toData(values));
+      };
+      switch (spec.id) {
+        case "rsi":
+          plotHist(ind.rsi, "rgba(59,130,246,0.55)");
+          plotLine(ind.rsi, "#3b82f6");
+          break;
+        case "macd":
+          plotHist(ind.macd.histogram, "rgba(148,163,184,0.5)");
+          plotLine(ind.macd.macdLine, "#3b82f6");
+          plotLine(ind.macd.signalLine, "#ef4444");
+          break;
+        case "atr":
+          plotLine(ind.atr, "#f59e0b");
+          break;
+        case "stochastic":
+          plotLine(ind.stochastic.k, "#3b82f6");
+          plotLine(ind.stochastic.d, "#ef4444");
+          break;
+        case "adx":
+          plotLine(ind.adx.adx, "#a855f7");
+          plotLine(ind.adx.plus_di, "#22c55e");
+          plotLine(ind.adx.minus_di, "#ef4444");
+          break;
+        case "obv":
+          plotLine(ind.obv, "#3b82f6");
+          break;
+        case "williams_r":
+          plotLine(ind.williams_r, "#ef4444");
+          break;
+      }
+      chart.timeScale().fitContent();
+    }
+  }, [sorted, indicators, INDICATORS, ind]);
 
   // ---- drawing coordinate helpers ----
   const tToX = useCallback((t: number): number | null => {
@@ -475,7 +569,7 @@ export function InteractiveChart({ candles, symbol, indicators, onToggleIndicato
             </>
           )}
         </div>
-        <div style={chartContainerStyle}>
+        <div ref={mainRef} style={chartContainerStyle}>
           <svg
             ref={svgRef}
             className={`absolute inset-0 w-full h-full ${mode === "drag" ? "pointer-events-none" : "pointer-events-auto"}`}
@@ -519,6 +613,7 @@ export function InteractiveChart({ candles, symbol, indicators, onToggleIndicato
             })}
           </svg>
         </div>
+        <div ref={panesRef} className="mt-2 space-y-2" />
         <div className="mt-1 flex justify-between text-[10px] text-muted-foreground">
           <span>{new Date(sorted[0].time * 1000).toLocaleString()}</span>
           <span>{new Date(last.time * 1000).toLocaleString()}</span>

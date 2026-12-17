@@ -1,4 +1,4 @@
-﻿// ATLAS Application Main App Component
+// ATLAS Application Main App Component
 import { BrowserRouter, Routes, Route, Navigate } from "react-router-dom";
 import { Sidebar } from "./components/Sidebar";
 import { Header } from "./components/Header";
@@ -16,6 +16,9 @@ import { ResearchLabPage } from "./pages/ResearchLabPage";
 import { PortfolioPage } from "./pages/PortfolioPage";
 import { RiskCommandPage } from "./pages/RiskCommandPage";
 import { TradeDeskPage } from "./pages/TradeDeskPage";
+import { ScreenerPage } from "./pages/ScreenerPage";
+import { AgentAssistantPage } from "./pages/AgentAssistantPage";
+import { TerminalOverviewPage } from "./pages/TerminalOverviewPage";
 import { ExecutionMonitorPage } from "./pages/ExecutionMonitorPage";
 import { InfrastructurePage } from "./pages/InfrastructurePage";
 import { DataLedgerPage } from "./pages/DataLedgerPage";
@@ -48,6 +51,9 @@ function AppShell() {
                     <Route path="/portfolio" element={<PortfolioPage />} />
                     <Route path="/risk" element={<RiskCommandPage />} />
                     <Route path="/trade" element={<TradeDeskPage />} />
+                    <Route path="/screener" element={<ScreenerPage />} />
+                    <Route path="/agent" element={<AgentAssistantPage />} />
+                    <Route path="/terminal" element={<TerminalOverviewPage />} />
                     <Route path="/execution" element={<ExecutionMonitorPage />} />
                     <Route path="/infrastructure" element={<InfrastructurePage />} />
                     <Route path="/data" element={<DataLedgerPage />} />

@@ -601,6 +601,7 @@ class ValidationRunner:
                     "backup_ok": False,
                 }
 
+        self._prune_old_backups(session_dir / "backups")
         self.backup_evidence = {
             "session_id": self.config.session_id,
             "databases": backup_results,
@@ -608,6 +609,19 @@ class ValidationRunner:
                 r.get("integrity_ok", False) for r in backup_results.values()
             ),
         }
+
+    @staticmethod
+    def _prune_old_backups(backup_dir: Path, keep: int = 10) -> None:
+        """Keep only the most recent `keep` backup files to avoid unbounded growth."""
+        if not backup_dir.exists():
+            return
+        files = [f for f in backup_dir.iterdir() if f.is_file()]
+        files.sort(key=lambda f: f.stat().st_mtime, reverse=True)
+        for stale in files[keep:]:
+            try:
+                stale.unlink()
+            except OSError:
+                pass
 
     def _collect_circuit_breaker_evidence(self) -> None:
         """Collect circuit breaker evidence from actual service state."""

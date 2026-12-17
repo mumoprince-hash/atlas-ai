@@ -212,6 +212,11 @@ app = FastAPI(
     lifespan=lifespan,
 )
 
+# Elite-parity router (indicator registry, screener, paper analytics, news, agent)
+from atlas.application.elite_routes import router as elite_router
+
+app.include_router(elite_router)
+
 _default_cors_origins = ["http://127.0.0.1:5173", "http://localhost:5173"]
 _extra_cors_origins = [
     o.strip()

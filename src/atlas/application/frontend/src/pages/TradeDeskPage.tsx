@@ -4,7 +4,7 @@ import { Panel, PanelHeader, EmptyState, Input, Label, Button, PageHeader, Badge
 import { api } from "../services/api";
 import type { ExecutionResponse } from "../types";
 import { useCallback, useEffect, useState } from "react";
-import { ArrowRight, ShieldCheck, Trash2, RefreshCw, Clock, Calculator } from "lucide-react";
+import { ArrowRight, ShieldCheck, Trash2, RefreshCw, Clock, Calculator, Server, Wallet } from "lucide-react";
 import { cn } from "../lib/utils";
 
 type Execution = {
@@ -41,6 +41,16 @@ export function TradeDeskPage() {
   const [ordersLoading, setOrdersLoading] = useState(false);
   const [canceling, setCanceling] = useState<Set<string>>(new Set());
 
+  // Elite parity G4: Paper vs. Sandbox broker routing.
+  const [route, setRoute] = useState<"paper" | "sandbox">("paper");
+  const [brokerStatus, setBrokerStatus] = useState<{
+    paper_trading: string;
+    sandbox_broker: string;
+    brokers: Array<{ name: string; available: boolean; reason: string | null; base_url: string | null }>;
+  } | null>(null);
+  const [positions, setPositions] = useState<Array<Record<string, any>>>([]);
+  const [sandboxResult, setSandboxResult] = useState<Record<string, any> | null>(null);
+
   const fetchLivePrice = useCallback(async () => {
     if (!symbol.trim()) return;
     setPriceLoading(true);
@@ -73,9 +83,32 @@ export function TradeDeskPage() {
     }
   }, [accountId]);
 
+  const loadBrokerStatus = useCallback(async () => {
+    try {
+      setBrokerStatus(await api.getBrokerStatus());
+    } catch {
+      // Keep null if endpoint is unavailable.
+    }
+  }, []);
+
+  const loadPositions = useCallback(async () => {
+    if (!accountId.trim()) return;
+    try {
+      const res: any = await api.listPositions(accountId);
+      setPositions((res?.positions ?? []) as Array<Record<string, any>>);
+    } catch {
+      // Keep existing on transient error.
+    }
+  }, [accountId]);
+
   useEffect(() => {
     void loadExecutions();
   }, [accountId, loadExecutions]);
+
+  useEffect(() => {
+    void loadBrokerStatus();
+    void loadPositions();
+  }, [accountId, loadBrokerStatus, loadPositions]);
 
   // Auto-refresh order list every 10s so fills/cancels are reflected.
   useEffect(() => {
@@ -88,20 +121,47 @@ export function TradeDeskPage() {
     setSubmitting(true);
     setError("");
     setResult(null);
+    setSandboxResult(null);
     try {
-      const res = await api.submitOrder({
-        account_id: accountId,
-        symbol,
-        side: side as "buy" | "sell",
-        quantity: parseFloat(quantity),
-        reference_price: parseFloat(referencePrice),
-        stop_loss_price: parseFloat(stopLossPrice),
-        take_profit_price: takeProfitPrice ? parseFloat(takeProfitPrice) : undefined,
-        limit_price: limitPrice ? parseFloat(limitPrice) : undefined,
-        rationale,
-      });
-      setResult(res);
-      await loadExecutions();
+      if (route === "paper") {
+        const res = await api.submitOrder({
+          account_id: accountId,
+          symbol,
+          side: side as "buy" | "sell",
+          quantity: parseFloat(quantity),
+          reference_price: parseFloat(referencePrice),
+          stop_loss_price: parseFloat(stopLossPrice),
+          take_profit_price: takeProfitPrice ? parseFloat(takeProfitPrice) : undefined,
+          limit_price: limitPrice ? parseFloat(limitPrice) : undefined,
+          rationale,
+        });
+        setResult(res);
+        await loadExecutions();
+        await loadPositions();
+      } else {
+        // Sandbox broker: routed through RiskGate (mode="sandbox") on the
+        // backend; broker.place_order is only called if the gate approves.
+        const entry = referencePrice ? parseFloat(referencePrice) : undefined;
+        const stop = stopLossPrice
+          ? parseFloat(stopLossPrice)
+          : entry !== undefined
+          ? entry * 0.999
+          : undefined;
+        const res = await api.submitBrokerOrder({
+          account_id: accountId,
+          symbol,
+          side,
+          quantity: parseFloat(quantity),
+          entry_price: entry,
+          limit_price: limitPrice ? parseFloat(limitPrice) : undefined,
+          stop_loss_price: stop,
+          reference_price: entry,
+        });
+        setSandboxResult(res);
+        if (!res.submitted) setError(res.reason || "Order was not submitted to the broker.");
+        await loadBrokerStatus();
+        await loadPositions();
+      }
     } catch (err: any) {
       setError(err.message || "Order submission failed.");
     } finally {
@@ -152,9 +212,28 @@ export function TradeDeskPage() {
           <PanelHeader>
             <div>
               <h3 className="text-base font-semibold text-foreground">Order Entry</h3>
-              <p className="mt-1 text-sm text-muted-foreground">Paper trading only. No live broker connectivity.</p>
+              <p className="mt-1 text-sm text-muted-foreground">
+                {route === "paper"
+                  ? "Paper simulation — fills, fees and slippage modeled locally."
+                  : "Sandbox broker — order is risk-gated then routed to a configured sandbox adapter."}
+              </p>
             </div>
-            <Badge variant="info">Paper mode</Badge>
+            <div className="inline-flex rounded-lg border border-white/[0.08] bg-[#0f1623] p-0.5 text-[11px]">
+              <button
+                type="button"
+                onClick={() => setRoute("paper")}
+                className={`rounded-md px-2.5 py-1 transition ${route === "paper" ? "bg-electric-blue/20 text-electric-blue" : "text-muted-foreground hover:text-foreground"}`}
+              >
+                Paper
+              </button>
+              <button
+                type="button"
+                onClick={() => setRoute("sandbox")}
+                className={`rounded-md px-2.5 py-1 transition ${route === "sandbox" ? "bg-electric-blue/20 text-electric-blue" : "text-muted-foreground hover:text-foreground"}`}
+              >
+                Sandbox
+              </button>
+            </div>
           </PanelHeader>
           <form onSubmit={handleSubmit} className="space-y-4">
             <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
@@ -193,6 +272,32 @@ export function TradeDeskPage() {
                 {submitting ? "Submitting..." : <><ArrowRight size={15} /> Submit Order</>}
               </Button>
             </div>
+            {route === "sandbox" && brokerStatus && (
+              <div className="flex flex-wrap items-center gap-2 rounded-lg border border-white/[0.06] bg-white/[0.02] px-3 py-2 text-xs">
+                <Server size={13} className="text-electric-blue" />
+                <span className="text-muted-foreground">Sandbox:</span>
+                <Badge variant={brokerStatus.sandbox_broker === "available" ? "success" : "outline"}>{brokerStatus.sandbox_broker}</Badge>
+                <span className="text-muted-foreground">{brokerStatus.brokers.length} adapter(s) configured</span>
+              </div>
+            )}
+            {sandboxResult && (
+              <div className="space-y-1 rounded-lg border border-white/[0.06] bg-white/[0.02] p-3 text-xs">
+                <div className="flex items-center justify-between">
+                  <span className="font-medium text-foreground">Sandbox submission</span>
+                  <Badge variant={sandboxResult.submitted ? "success" : "destructive"}>{sandboxResult.submitted ? "submitted" : "not submitted"}</Badge>
+                </div>
+                <div className="text-muted-foreground">Reason: {sandboxResult.reason || "—"}</div>
+                <div className="text-muted-foreground">
+                  RiskGate: {sandboxResult.risk_approved ? "approved" : "blocked"}
+                  {sandboxResult.risk_reason ? ` (${sandboxResult.risk_reason})` : ""}
+                </div>
+                {sandboxResult.order && (
+                  <div className="text-muted-foreground">
+                    Broker order id: <span className="mono">{sandboxResult.order.id}</span> · {String(sandboxResult.order.broker ?? "")}
+                  </div>
+                )}
+              </div>
+            )}
           </form>
         </Panel>
 
@@ -263,6 +368,74 @@ export function TradeDeskPage() {
                           <span className="text-[10px] text-slate-500">—</span>
                         )}
                       </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </Panel>
+      </div>
+
+      {/* Elite parity G4: Broker routing + open positions */}
+      <div className="grid grid-cols-1 gap-6 xl:grid-cols-2">
+        <Panel>
+          <PanelHeader>
+            <div className="flex items-center gap-2"><Server size={16} /><h3 className="text-base font-semibold text-foreground">Broker routing</h3></div>
+            <button onClick={() => void loadBrokerStatus()} className="text-[10px] text-electric-blue hover:underline">refresh</button>
+          </PanelHeader>
+          {!brokerStatus ? (
+            <EmptyState title="No broker status" description="Broker status endpoint is unavailable." />
+          ) : (
+            <div className="space-y-2">
+              <div className="flex items-center gap-2 text-xs">
+                <Badge variant={brokerStatus.paper_trading === "available" ? "success" : "outline"}>paper: {brokerStatus.paper_trading}</Badge>
+                <Badge variant={brokerStatus.sandbox_broker === "available" ? "success" : "outline"}>sandbox: {brokerStatus.sandbox_broker}</Badge>
+              </div>
+              {brokerStatus.brokers.length === 0 ? (
+                <p className="text-xs text-muted-foreground">No sandbox broker adapters configured. Set the ATLAS_KRAKEN_* / ATLAS_COINBASE_* env contract to enable.</p>
+              ) : (
+                <ul className="space-y-1.5">
+                  {brokerStatus.brokers.map((b) => (
+                    <li key={b.name} className="flex items-center justify-between rounded-lg border border-white/[0.06] bg-white/[0.02] px-3 py-2 text-xs">
+                      <div className="flex items-center gap-2">
+                        <span className={`h-1.5 w-1.5 rounded-full ${b.available ? "bg-emerald-400" : "bg-slate-500"}`} />
+                        <span className="font-medium text-foreground">{b.name}</span>
+                      </div>
+                      <span className="text-muted-foreground">{b.available ? b.base_url : b.reason || "unconfigured"}</span>
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </div>
+          )}
+        </Panel>
+
+        <Panel>
+          <PanelHeader>
+            <div className="flex items-center gap-2"><Wallet size={16} /><h3 className="text-base font-semibold text-foreground">Open positions</h3></div>
+            <button onClick={() => void loadPositions()} className="text-[10px] text-electric-blue hover:underline">refresh</button>
+          </PanelHeader>
+          {positions.length === 0 ? (
+            <EmptyState title="No open positions" description={`Account "${accountId}" has no open positions.`} />
+          ) : (
+            <div className="overflow-x-auto">
+              <table className="w-full text-sm">
+                <thead>
+                  <tr className="border-b border-white/[0.06] text-left text-[10px] uppercase tracking-[0.08em] text-muted-foreground">
+                    <th className="pb-2">Symbol</th><th className="pb-2">Side</th><th className="pb-2 text-right">Qty</th>
+                    <th className="pb-2 text-right">Entry</th><th className="pb-2 text-right">Mark</th><th className="pb-2 text-right">uPnL</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {positions.map((p, i) => (
+                    <tr key={String(p.position_id ?? p.symbol ?? i)} className="border-b border-white/[0.04]">
+                      <td className="py-2 text-xs font-medium text-foreground">{p.symbol ?? "—"}</td>
+                      <td className="py-2 text-xs"><span className={p.side === "sell" ? "text-red-400" : "text-emerald-400"}>{String(p.side ?? "—").toUpperCase()}</span></td>
+                      <td className="py-2 text-right mono text-slate-300">{p.quantity ?? "—"}</td>
+                      <td className="py-2 text-right mono text-slate-300">{p.entry_price ?? "—"}</td>
+                      <td className="py-2 text-right mono text-slate-300">{p.mark_price ?? "—"}</td>
+                      <td className={`py-2 text-right mono ${(p.unrealized_pnl ?? 0) >= 0 ? "text-emerald-400" : "text-red-400"}`}>{p.unrealized_pnl ?? "—"}</td>
                     </tr>
                   ))}
                 </tbody>

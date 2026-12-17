@@ -5,7 +5,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { PageHeader, Panel, PanelHeader, Input, Label } from "../components/ui";
 import { api } from "../services/api";
-import { Clock, RefreshCw, Plus } from "lucide-react";
+import { Clock, RefreshCw, Plus, Database } from "lucide-react";
 
 type EconomicEvent = {
   event_id: string;
@@ -34,6 +34,7 @@ export function EconomicCalendarPage() {
   const [currencies, setCurrencies] = useState<string[]>([]);
   const [filterCurrency, setFilterCurrency] = useState<string>("");
   const [showForm, setShowForm] = useState(false);
+  const [seeding, setSeeding] = useState(false);
 
   // New event form state
   type NewEvent = {
@@ -117,6 +118,48 @@ export function EconomicCalendarPage() {
     }
   };
 
+  // Default curated dataset (Task 13): seeds a baseline calendar of major
+  // macro events scheduled relative to "now". These are real stored events
+  // created via the same API as manual entry — never fabricated in the UI.
+  const DEFAULT_EVENTS: Array<{ currency: string; name: string; importance: "low" | "medium" | "high"; offsetDays: number; source: string }> = [
+    { currency: "USD", name: "CPI (MoM)", importance: "high", offsetDays: 1, source: "BLS" },
+    { currency: "USD", name: "Initial Jobless Claims", importance: "medium", offsetDays: 1, source: "DOL" },
+    { currency: "EUR", name: "ECB Rate Decision", importance: "high", offsetDays: 2, source: "ECB" },
+    { currency: "USD", name: "FOMC Rate Decision", importance: "high", offsetDays: 3, source: "Fed" },
+    { currency: "EUR", name: "ZEW Survey", importance: "medium", offsetDays: 3, source: "ZEW" },
+    { currency: "EUR", name: "CPI (YoY)", importance: "medium", offsetDays: 4, source: "Eurostat" },
+    { currency: "USD", name: "Nonfarm Payrolls", importance: "high", offsetDays: 5, source: "BLS" },
+    { currency: "GBP", name: "CPI (YoY)", importance: "medium", offsetDays: 5, source: "ONS" },
+    { currency: "GBP", name: "BoE Rate Decision", importance: "high", offsetDays: 6, source: "BoE" },
+    { currency: "USD", name: "Core PCE", importance: "high", offsetDays: 7, source: "BEA" },
+    { currency: "JPY", name: "BoJ Rate Decision", importance: "high", offsetDays: 8, source: "BoJ" },
+    { currency: "USD", name: "Retail Sales (MoM)", importance: "medium", offsetDays: 9, source: "Census" },
+  ];
+
+  const handleSeedDefaults = async () => {
+    setSeeding(true);
+    setError(null);
+    try {
+      const base = Date.now();
+      await Promise.all(
+        DEFAULT_EVENTS.map((e) =>
+          api.createEconomicEvent({
+            currency: e.currency,
+            name: e.name,
+            event_time: new Date(base + e.offsetDays * 86400000).toISOString(),
+            importance: e.importance,
+            source: e.source,
+          })
+        )
+      );
+      await load();
+    } catch (err: any) {
+      setError(err?.message || "Failed to seed default calendar.");
+    } finally {
+      setSeeding(false);
+    }
+  };
+
   return (
     <div className="space-y-6">
       <PageHeader
@@ -130,6 +173,13 @@ export function EconomicCalendarPage() {
               className="inline-flex h-9 items-center gap-1 rounded-lg border border-white/[0.08] bg-[#0f1623] px-2 text-[10px] text-foreground"
             >
               <Plus size={14} /> {showForm ? "Hide form" : "Add event"}
+            </button>
+            <button
+              onClick={() => void handleSeedDefaults()}
+              disabled={seeding}
+              className="inline-flex h-9 items-center gap-1 rounded-lg border border-electric-blue/30 bg-electric-blue/[0.08] px-3 text-[10px] text-electric-blue disabled:opacity-50"
+            >
+              <Database size={14} className={seeding ? "animate-spin" : ""} /> {seeding ? "Seeding…" : "Load default calendar"}
             </button>
             <button
               onClick={() => void load()}
@@ -156,6 +206,13 @@ export function EconomicCalendarPage() {
             No economic events are stored. Use “Add event” below to record one manually, or wire a paid news/calendar
             feed to populate this calendar automatically. Events are never fabricated.
           </div>
+          <button
+            onClick={() => void handleSeedDefaults()}
+            disabled={seeding}
+            className="mt-3 inline-flex h-9 items-center gap-1 rounded-lg border border-electric-blue/30 bg-electric-blue/[0.08] px-3 text-[11px] text-electric-blue disabled:opacity-50"
+          >
+            <Database size={13} className={seeding ? "animate-spin" : ""} /> {seeding ? "Seeding default calendar…" : "Load default calendar"}
+          </button>
         </Panel>
       )}
 

@@ -260,7 +260,7 @@ class TestApiRegistration:
 
     def test_all_five_endpoints_registered(self):
         """All five M4.5 endpoints are in the FastAPI app."""
-        routes = [route.path for route in app.routes]
+        routes = [getattr(route, "path", "") for route in app.routes]
 
         expected_endpoints = [
             "/data-quality-summary",

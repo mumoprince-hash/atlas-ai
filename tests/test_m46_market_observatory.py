@@ -550,7 +550,7 @@ class TestWebSocketStreaming:
         """Subscribed client receives broadcast messages."""
         import asyncio
         engine = market_manager_fixture
-        asyncio.get_event_loop().run_until_complete(engine.connect(mock_websocket))
+        asyncio.run(engine.connect(mock_websocket))
         engine.subscribe(mock_websocket, "BTC/USD")
 
         message = {
@@ -559,7 +559,7 @@ class TestWebSocketStreaming:
             "data": {"last": "50500", "provider": "coinbase"},
         }
 
-        asyncio.get_event_loop().run_until_complete(
+        asyncio.run(
             market_manager_fixture.broadcast_to_instrument(
                 "BTC/USD", message
             )
@@ -578,14 +578,14 @@ class TestWebSocketStreaming:
         ws1 = _MockWebSocket()
         ws2 = _MockWebSocket()
 
-        asyncio.get_event_loop().run_until_complete(engine.connect(ws1))
-        asyncio.get_event_loop().run_until_complete(engine.connect(ws2))
+        asyncio.run(engine.connect(ws1))
+        asyncio.run(engine.connect(ws2))
         engine.subscribe(ws1, "BTC/USD")
         # ws2 is NOT subscribed to BTC/USD
 
         message = {"type": "ticker", "instrument_id": "BTC/USD", "data": {}}
 
-        asyncio.get_event_loop().run_until_complete(
+        asyncio.run(
             market_manager_fixture.broadcast_to_instrument(
                 "BTC/USD", message
             )
@@ -601,7 +601,7 @@ class TestWebSocketStreaming:
         engine = market_manager_fixture
         ws = _MockWebSocket()
 
-        asyncio.get_event_loop().run_until_complete(engine.connect(ws))
+        asyncio.run(engine.connect(ws))
         engine.subscribe(ws, "CRYPTO:BTC/USD:COINBASE")
         engine.subscribe(ws, "CRYPTO:BTC/USD:COINBASE")  # duplicate
 
@@ -616,8 +616,8 @@ class TestWebSocketStreaming:
         ws1 = _MockWebSocket()
         ws2 = _MockWebSocket()
 
-        asyncio.get_event_loop().run_until_complete(engine.connect(ws1))
-        asyncio.get_event_loop().run_until_complete(engine.connect(ws2))
+        asyncio.run(engine.connect(ws1))
+        asyncio.run(engine.connect(ws2))
         engine.subscribe(ws1, "CRYPTO:BTC/USD:COINBASE")
         engine.subscribe(ws2, "CRYPTO:BTC/USD:COINBASE")
         engine.subscribe(ws1, "CRYPTO:ETH/USD:COINBASE")

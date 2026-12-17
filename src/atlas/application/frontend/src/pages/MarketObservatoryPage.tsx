@@ -48,12 +48,21 @@ export function MarketObservatoryPage() {
   const [indicators, setIndicators] = useState<string[]>([]);
   const [predictions, setPredictions] = useState<Prediction[]>([]);
 
+  // 13-indicator registry, kept in sync with backend atlas.intelligence.elite_indicators.
   const INDICATORS = [
-    { id: "sma20", label: "SMA 20", kind: "overlay" as const },
-    { id: "ema50", label: "EMA 50", kind: "overlay" as const },
-    { id: "bb20", label: "Bollinger 20", kind: "overlay" as const },
-    { id: "rsi14", label: "RSI 14", kind: "pane" as const },
+    { id: "sma", label: "SMA", kind: "overlay" as const },
+    { id: "ema", label: "EMA", kind: "overlay" as const },
+    { id: "bollinger", label: "Bollinger", kind: "overlay" as const },
+    { id: "donchian", label: "Donchian", kind: "overlay" as const },
+    { id: "ichimoku", label: "Ichimoku", kind: "overlay" as const },
+    { id: "vwap", label: "VWAP", kind: "overlay" as const },
+    { id: "rsi", label: "RSI", kind: "pane" as const },
     { id: "macd", label: "MACD", kind: "pane" as const },
+    { id: "atr", label: "ATR", kind: "pane" as const },
+    { id: "stochastic", label: "Stoch", kind: "pane" as const },
+    { id: "adx", label: "ADX", kind: "pane" as const },
+    { id: "obv", label: "OBV", kind: "pane" as const },
+    { id: "williams_r", label: "Williams %R", kind: "pane" as const },
   ];
 
   const toggleIndicator = (id: string) => {

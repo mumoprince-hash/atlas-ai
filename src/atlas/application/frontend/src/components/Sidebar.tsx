@@ -1,18 +1,21 @@
-﻿// ATLAS Application Sidebar Navigation
+// ATLAS Application Sidebar Navigation
 import { useState } from "react";
 import { NavLink } from "react-router-dom";
 import {
   LayoutDashboard, LineChart, BrainCircuit, Target, User, Calendar, Bell, BookOpen, FlaskConical, Briefcase,
   Shield, ArrowLeftRight, Activity, Server, Database, FileText, Settings,
-  PanelLeftClose, PanelLeftOpen, Radio,
+  PanelLeftClose, PanelLeftOpen, Radio, Terminal, Filter, Bot,
 } from "lucide-react";
 import { cn } from "../lib/utils";
 import { useAppState } from "../store";
 
 const NAV_ITEMS = [
   { label: "Command Center", icon: LayoutDashboard, path: "/" },
+  { label: "Terminal Overview", icon: Terminal, path: "/terminal" },
   { label: "Market Observatory", icon: LineChart, path: "/market" },
+  { label: "Market Screener", icon: Filter, path: "/screener" },
   { label: "AI Intelligence", icon: BrainCircuit, path: "/ai" },
+  { label: "Strategy Agent", icon: Bot, path: "/agent" },
   { label: "Opportunity Scanner", icon: Target, path: "/opportunities" },
   { label: "Trader Profile", icon: User, path: "/profile" },
   { label: "Economic Calendar", icon: Calendar, path: "/calendar" },
