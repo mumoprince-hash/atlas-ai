@@ -96,3 +96,27 @@ Recommended follow-ups (non-blocking):
 3. Optional: unify the paper `OrderType` enum to include a `STOP` value for interface consistency (cosmetic).
 
 Elite Parity implementation is complete and the review passes.
+
+---
+
+## 7. Post-review corrective pass (2026-12-20)
+
+This section corrects two overstatements in the review above. AC-1 and AC-2 were
+credited from a passing build plus unit tests only; a live browser walkthrough of
+the running app showed neither was functional.
+
+| Item | Original claim | Actual state found | Fix |
+|---|---|---|---|
+| Price chart (AC-2) | Chart renders; `mainRef` bug fixed | Chart area was an empty box: the candle/volume series were never fed data (no `setData` effect), and the component early-returned before its container existed while candles were still loading, so the chart was never constructed | Always mount the chart container (empty state is now an overlay) and add a data effect that calls `setData` on every candle change |
+| Compare overlay (AC-1) | `CompareChart` + unit tests pass | `CompareChart.tsx` was dead code — imported by no page; `normalizePercent` was used only in tests | Wired a "Compare overlay" panel into `MarketObservatoryPage` (normalized % change, up to 8 symbols, palette legend) |
+| Instrument list | — | Page defaulted the market-class filter to the profile's `primary_market` (`forex`) against a catalog that is `crypto`-only (503/503), hiding every instrument | Removed the profile default; the compare panel falls back to the full catalog |
+
+**Re-verification after the fix**
+
+- `npm run build` → exit 0, tsc clean, 2,924 modules.
+- `npm test` → 21 passed (2 files).
+- Browser-verified on the running app: candlestick chart renders real OHLCV; compare overlay lists chips and draws two normalized series with a legend; Market Screener renders filters + results table; Strategy Agent streams stages and returns an honest REJECTED with gate reasons; Trade Desk shows the order ticket, Paper/Sandbox toggle, broker routing (`kraken_demo` available, `coinbase_sandbox` unconfigured) and positions panel.
+- Committed as `9c98f79` and pushed to `atlas-ai/main`.
+
+The earlier PASS on AC-1 and AC-2 was premature; both now hold with live evidence.
+
