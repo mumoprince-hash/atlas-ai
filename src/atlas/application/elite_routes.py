@@ -168,6 +168,7 @@ def news(
     feed: str | None = None,
     page: int = Query(1, ge=1),
     page_size: int = Query(50, ge=1, le=500),
+    refresh: bool = False,
 ) -> dict:
     if feed:
         try:
@@ -175,7 +176,9 @@ def news(
         except Exception:  # noqa: BLE001 - best-effort
             items = []
     else:
-        items = news_mod.fetch_all()
+        # Cached by default so the dashboard stays responsive; ?refresh=true
+        # forces a live fetch.
+        items = news_mod.fetch_all(use_cache=not refresh)
     return news_mod.paginate(items, page=page, page_size=page_size)
 
 

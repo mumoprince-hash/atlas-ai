@@ -33,7 +33,15 @@ def config_from_env() -> LlmConfig | None:
     key = os.environ.get("ATLAS_LLM_API_KEY", "").strip()
     if not (base and model and key):
         return None
-    return LlmConfig(base_url=base, model=model, api_key=key)
+    # Local models (e.g. Ollama on CPU) can take far longer than a hosted API on
+    # the first call, which also loads the weights. Configurable, default 120s.
+    timeout_default = 120.0
+    raw_timeout = os.environ.get("ATLAS_LLM_TIMEOUT_SECONDS", "").strip()
+    try:
+        timeout = float(raw_timeout) if raw_timeout else timeout_default
+    except ValueError:
+        timeout = timeout_default
+    return LlmConfig(base_url=base, model=model, api_key=key, timeout_seconds=timeout)
 
 
 PostFn = Callable[[str, dict, dict], dict]

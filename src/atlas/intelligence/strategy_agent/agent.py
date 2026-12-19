@@ -182,23 +182,28 @@ class StrategyAgent:
         )
         try:
             if self._llm is not None and self._llm.available():
-                text = self._llm.complete(prompt)
+                text = self._llm.complete(prompt, max_tokens=256)
                 rationale_doc = parse_strategy_response(text)
                 llm_used = True
             else:
                 provider = default_provider()
                 if provider.available():
-                    text = provider.complete(prompt)
+                    text = provider.complete(prompt, max_tokens=256)
                     rationale_doc = parse_strategy_response(text)
                     llm_used = True
                 else:
                     rationale_doc = parse_strategy_response(stub_strategy_response(symbol=symbol))
-        except LlmUnavailable:
+        except Exception:  # noqa: BLE001 - a slow/down LLM must degrade to the stub, never 500 the API
+            llm_used = False
             rationale_doc = parse_strategy_response(stub_strategy_response(symbol=symbol))
         _emit("llm_rationale", "live LLM" if llm_used else "deterministic stub (no LLM configured)")
 
         # Numeric truth overrides any LLM claim: approved comes from gates only.
         llm_decision = rationale_doc.get("decision", {}) if isinstance(rationale_doc, dict) else {}
+        # Local models often emit "decision": "hold" instead of an object. Normalize
+        # rather than crash — and never let the LLM override the numeric gate result.
+        if not isinstance(llm_decision, dict):
+            llm_decision = {"side": str(llm_decision)} if llm_decision else {}
         decision = {
             "approved": approved,
             "symbol": symbol,
