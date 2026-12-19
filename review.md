@@ -120,3 +120,30 @@ the running app showed neither was functional.
 
 The earlier PASS on AC-1 and AC-2 was premature; both now hold with live evidence.
 
+---
+
+## 8. Post-review corrective pass (2026-12-20, second)
+
+Two further corrections, plus new capability added after this review was written.
+
+| Item | Claim in §1–§6 | Verified state before the fix | Fix / evidence after |
+|---|---|---|---|
+| News feed (AC-11) | Fail-closed RSS service | `/elite/news` hung on dead feeds (CoinDesk 429, Yahoo 404) with no per-feed timeout, so the dashboard appeared timed out | Rewrote `news.py` with 4 verified feeds, bounded per-feed timeout, concurrent fetch and a TTL cache. Live: `GET /elite/news?page_size=10` → **109 items in ~1.2 s** |
+| LLM provider (AC-9) | `llm_available = false` (env contract only) | No provider configured at all; every agent call fell back to the stub | Real local provider configured via env (`ATLAS_LLM_BASE_URL`/`MODEL`/`API_KEY`, timeout raised to 120 s, non-dict decisions normalized, transport errors degrade to stub). Live: `/elite/status` → `llm_available=true` (phi3), `/elite/agent/analyze` → `llm_used=true` with gates still authoritative (`REJECTED`: min_trades / min_sharpe) |
+
+New capability delivered in the same pass (commit `cc0cb0d`):
+
+- `src/atlas/markets/recommendations.py` — one causal 13-indicator model scored across **21 instruments** (14 Coinbase 1h crypto + 7 ECB daily FX), ATR entry/stop/target, RiskGate- and cash-aware sizing, and an explicit `skipped` list for instruments with no provider (stocks/indices/commodities/metals). `GET /elite/recommendations`.
+- `src/atlas/markets/track_record.py` — every actionable call is written to the append-only prediction ledger *before* the outcome is known, then graded (`correct` / `wrong`) once its horizon matures. `GET /elite/track-record`, plus `GET /elite/self-vet` (walk-forward replay of the same model over real history).
+- Demo trading: `POST /elite/demo/account`, `POST /elite/demo/trade` (refuses without a live pre-trade read and a RiskGate approval), `GET /elite/paper/{id}/positions|trades`.
+- Frontend: `TradeIdeasPage` (`/ideas`, one-click demo trade), `TrackRecordPage` (`/track-record`, hit/miss table + accuracy percentages), sidebar cut from 20 items to 8 with the rest moved to a tools grid on the Profile page.
+
+**Re-verification after these changes**
+
+- Backend: `pytest -q` → **1053 passed, 3 skipped** (includes 23 new cases in `tests/test_recommendations.py`).
+- Frontend: `npm run build` → exit 0, tsc clean; `npm test -- --run` → 21 passed.
+- Live browser checks: Trade Ideas renders 21 cards with real prices; Track Record shows walk-forward accuracy (61.5 %, 621 calls) and the prediction ledger; the one-click demo trade returns an `executed` order with RiskGate `approved`; the Profile page carries the relocated tools grid.
+
+Honest limits of the new capability: only crypto (Coinbase) and FX (ECB) have providers, so the "all markets" claim is bounded by that list and every gap is surfaced in the UI; the paper engine has short selling disabled, so SHORT reads are reported but not executable; live ledger accuracy stays `pending` until each horizon matures, and the walk-forward numbers overlap by horizon, so they measure behaviour, not a forward guarantee.
+
+
