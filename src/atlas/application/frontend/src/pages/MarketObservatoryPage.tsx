@@ -9,7 +9,11 @@ import type { InstrumentSummary, MarketCandle } from "../types";
 import { MarketOverview } from "../components/market/MarketOverview";
 import { WatchlistPanel, DataQualityPanel } from "../components/market/WatchlistPanel";
 import { InteractiveChart } from "../components/InteractiveChart";
+import { CompareChart, type CompareSeries } from "../components/CompareChart";
+import { normalizePercent } from "../lib/indicators";
 import { TradePanel } from "../components/trade/TradePanel";
+
+const COMPARE_PALETTE = ["#3b82f6", "#f59e0b", "#10b981", "#ef4444", "#a855f7", "#06b6d4", "#eab308", "#ec4899"];
 
 const SUPPORTED_TIMEFRAMES = ["1m", "5m", "15m", "1h", "6h", "1d"] as const;
 
@@ -47,6 +51,9 @@ export function MarketObservatoryPage() {
   const [assetClass, setAssetClass] = useState<string>("all");
   const [indicators, setIndicators] = useState<string[]>([]);
   const [predictions, setPredictions] = useState<Prediction[]>([]);
+  const [compareSymbols, setCompareSymbols] = useState<string[]>([]);
+  const [compareSeries, setCompareSeries] = useState<CompareSeries[]>([]);
+  const [compareLoading, setCompareLoading] = useState(false);
 
   // 13-indicator registry, kept in sync with backend atlas.intelligence.elite_indicators.
   const INDICATORS = [
@@ -69,6 +76,14 @@ export function MarketObservatoryPage() {
     setIndicators((prev) => (prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]));
   };
 
+  const toggleCompare = (id: string) => {
+    setCompareSymbols((prev) => {
+      if (prev.includes(id)) return prev.filter((x) => x !== id);
+      if (prev.length >= 8) return prev;
+      return [...prev, id];
+    });
+  };
+
   const filteredInstruments = useMemo(
     () =>
       instruments.filter(
@@ -76,6 +91,10 @@ export function MarketObservatoryPage() {
       ),
     [instruments, assetClass]
   );
+
+  // Compare overlay is cross-asset by nature: fall back to the full catalog when
+  // the active class filter matches nothing.
+  const compareCandidates = filteredInstruments.length > 0 ? filteredInstruments : instruments;
 
   // Load instruments on mount
   useEffect(() => {
@@ -101,8 +120,9 @@ export function MarketObservatoryPage() {
     (async () => {
       try {
         const res = await api.getTraderProfile();
-        // Default the market-class filter to the user's primary market.
-        setAssetClass(res.primary_market);
+        // Do NOT default the market-class filter from the profile: the instrument
+        // catalog may not cover that class (e.g. a "forex" default against a
+        // crypto-only catalog), which would hide every instrument on the page.
         // Default selected instrument to the user's first followed instrument
         // that exists in the catalog.
         const firstFollowed = res.instruments.find((sym) =>
@@ -171,6 +191,51 @@ export function MarketObservatoryPage() {
   }, [selectedInstrument, timeframe]);
 
   useEffect(() => { void fetchCandles(); }, [fetchCandles]);
+
+  // Build the multi-symbol compare overlay (normalized % change, anchored at 0).
+  useEffect(() => {
+    if (compareSymbols.length === 0) {
+      setCompareSeries([]);
+      return;
+    }
+    let cancelled = false;
+    (async () => {
+      setCompareLoading(true);
+      const now = new Date();
+      const start = new Date(now.getTime() - 7 * 24 * 60 * 60 * 1000).toISOString();
+      const built = await Promise.all(
+        compareSymbols.map(async (id, idx): Promise<CompareSeries | null> => {
+          try {
+            const res = await api.getMarketCandles(id, timeframe, start, now.toISOString(), 300);
+            const raw = res.candles
+              .map((c) => ({
+                time: Math.floor(new Date(c.open_time).getTime() / 1000),
+                close: parseFloat(c.close),
+              }))
+              .filter((d) => Number.isFinite(d.time) && Number.isFinite(d.close));
+            const normalized = normalizePercent(raw.map((d) => d.close));
+            const inst = instruments.find((i) => i.canonical_id === id);
+            return {
+              label: inst?.symbol || id,
+              color: COMPARE_PALETTE[idx % COMPARE_PALETTE.length],
+              data: raw
+                .map((d, i) => ({ time: d.time, value: normalized[i] }))
+                .filter((d) => Number.isFinite(d.value)),
+            };
+          } catch {
+            return null;
+          }
+        })
+      );
+      if (!cancelled) {
+        setCompareSeries(built.filter((s): s is CompareSeries => s !== null));
+        setCompareLoading(false);
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [compareSymbols, timeframe, instruments]);
 
   // Fetch data quality for selected instrument
   const fetchQuality = useCallback(async () => {
@@ -363,6 +428,58 @@ export function MarketObservatoryPage() {
           </div>
         </Panel>
       </div>
+
+      <Panel className="p-0">
+        <PanelHeader>
+          <div className="flex items-center justify-between gap-3">
+            <div className="flex items-center gap-2">
+              <TrendingUp size={16} className="text-electric-blue" />
+              <h3 className="text-base font-semibold text-foreground">Compare overlay</h3>
+              <span className="text-xs text-muted-foreground">normalized % change · up to 8 symbols</span>
+            </div>
+            {compareLoading && <Badge>loading…</Badge>}
+          </div>
+        </PanelHeader>
+        <div className="space-y-4 p-6">
+          <div className="flex flex-wrap gap-2">
+            {compareCandidates.slice(0, 24).map((inst) => {
+              const idx = compareSymbols.indexOf(inst.canonical_id);
+              const active = idx >= 0;
+              return (
+                <button
+                  key={inst.canonical_id}
+                  onClick={() => toggleCompare(inst.canonical_id)}
+                  className={`rounded-lg border px-2 py-1 text-xs ${
+                    active
+                      ? "bg-white/[0.12] text-foreground"
+                      : "border-white/[0.06] bg-white/[0.02] text-slate-300 hover:bg-white/[0.05]"
+                  }`}
+                  style={active ? { borderColor: COMPARE_PALETTE[idx % COMPARE_PALETTE.length] } : undefined}
+                >
+                  {inst.symbol}
+                </button>
+              );
+            })}
+          </div>
+          {compareSeries.length > 0 ? (
+            <>
+              <CompareChart series={compareSeries} height={300} />
+              <div className="flex flex-wrap gap-3 text-xs text-slate-300">
+                {compareSeries.map((s) => (
+                  <span key={s.label} className="inline-flex items-center gap-1.5">
+                    <span className="h-2 w-2 rounded-full" style={{ background: s.color }} />
+                    {s.label}
+                  </span>
+                ))}
+              </div>
+            </>
+          ) : (
+            <div className="flex h-[220px] items-center justify-center rounded-xl border border-dashed border-white/[0.08] bg-white/[0.01]">
+              <p className="text-sm text-muted-foreground">Select 2+ symbols to compare their normalized performance.</p>
+            </div>
+          )}
+        </div>
+      </Panel>
     </div>
   );
 }

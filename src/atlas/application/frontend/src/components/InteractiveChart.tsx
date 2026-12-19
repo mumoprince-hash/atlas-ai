@@ -172,6 +172,29 @@ export function InteractiveChart({ candles, symbol, indicators, onToggleIndicato
     return () => { ro.disconnect(); chart.remove(); mainChartRef.current = null; candleRef.current = null; volumeRef.current = null; };
   }, []);
 
+  // Feed candle + volume data into the series whenever the data changes.
+  useEffect(() => {
+    const candleSeries = candleRef.current;
+    const volumeSeries = volumeRef.current;
+    if (!candleSeries || !volumeSeries) return;
+    if (sorted.length === 0) {
+      candleSeries.setData([]);
+      volumeSeries.setData([]);
+      return;
+    }
+    candleSeries.setData(
+      sorted.map((c) => ({ time: c.time, open: c.open, high: c.high, low: c.low, close: c.close }))
+    );
+    volumeSeries.setData(
+      sorted.map((c) => ({
+        time: c.time,
+        value: c.volume,
+        color: c.close >= c.open ? "rgba(16,185,129,0.35)" : "rgba(239,68,68,0.35)",
+      }))
+    );
+    mainChartRef.current?.timeScale().fitContent();
+  }, [sorted]);
+
   // ---- indicators (13-indicator registry, mirrored from backend) ----
   const indCandles: IndicatorCandle[] = useMemo(
     () => sorted.map((c) => ({ high: c.high, low: c.low, close: c.close, volume: c.volume })),
@@ -494,15 +517,10 @@ export function InteractiveChart({ candles, symbol, indicators, onToggleIndicato
   const fibLevels = [0, 0.236, 0.382, 0.5, 0.618, 0.786, 1];
   const drawingPts = useMemo(() => drawings.map((d) => ({ ...d, pts: d.points.map((pp) => pointToXY(pp)).filter((xy): xy is XY => xy !== null) })), [drawings, pointToXY]);
 
-  if (sorted.length === 0) {
-    return (
-      <div className="mt-4 flex h-[360px] items-center justify-center rounded-xl border border-dashed border-white/[0.08] bg-white/[0.01]">
-        <p className="text-sm text-muted-foreground">No chart data available for this instrument/timeframe.</p>
-      </div>
-    );
-  }
-
-  const last = sorted[sorted.length - 1];
+  // NOTE: the chart container must always be mounted so the chart-creation
+  // effect can attach to it. Empty data is shown as an overlay instead of
+  // replacing the container (doing so previously left the chart blank).
+  const last = sorted.length > 0 ? sorted[sorted.length - 1] : null;
   const chartContainerStyle: React.CSSProperties = { height: 360, position: "relative", width: "100%", borderRadius: 8, border: "1px solid rgba(255,255,255,0.06)", background: "#0b1220", overflow: "hidden" };
 
   return (
@@ -562,11 +580,13 @@ export function InteractiveChart({ candles, symbol, indicators, onToggleIndicato
               <span>L <span className="mono">{legend.l?.toFixed(4)}</span></span>
               <span>C <span className="mono">{legend.c?.toFixed(4)}</span></span>
             </>
-          ) : (
+          ) : last ? (
             <>
               <span className="text-muted-foreground">Latest</span>
               <span>C <span className="mono">{last.close.toFixed(4)}</span></span>
             </>
+          ) : (
+            <span className="text-muted-foreground">Awaiting chart data…</span>
           )}
         </div>
         <div ref={mainRef} style={chartContainerStyle}>
@@ -612,12 +632,19 @@ export function InteractiveChart({ candles, symbol, indicators, onToggleIndicato
               );
             })}
           </svg>
+          {sorted.length === 0 && (
+            <div className="pointer-events-none absolute inset-0 flex items-center justify-center">
+              <p className="text-sm text-muted-foreground">No chart data available for this instrument/timeframe.</p>
+            </div>
+          )}
         </div>
         <div ref={panesRef} className="mt-2 space-y-2" />
-        <div className="mt-1 flex justify-between text-[10px] text-muted-foreground">
-          <span>{new Date(sorted[0].time * 1000).toLocaleString()}</span>
-          <span>{new Date(last.time * 1000).toLocaleString()}</span>
-        </div>
+        {sorted.length > 0 && last && (
+          <div className="mt-1 flex justify-between text-[10px] text-muted-foreground">
+            <span>{new Date(sorted[0].time * 1000).toLocaleString()}</span>
+            <span>{new Date(last.time * 1000).toLocaleString()}</span>
+          </div>
+        )}
       </div>
     </>
   );
