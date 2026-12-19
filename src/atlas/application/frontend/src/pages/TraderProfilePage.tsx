@@ -2,9 +2,30 @@
 // The profile personalizes Home, Observatory, Scanner and AI Intelligence.
 // Preferences never override RiskGate or execution rules.
 import { useCallback, useEffect, useState } from "react";
+import { Link } from "react-router-dom";
 import { PageHeader, Panel, PanelHeader, Badge, Select, Label } from "../components/ui";
-import { Save, Target, Activity } from "lucide-react";
+import {
+  Save, Target, Activity, LayoutGrid, Filter, BrainCircuit, Calendar, Bell, FlaskConical,
+  Briefcase, Shield, Server, Database, FileText, Settings, MonitorCheck,
+} from "lucide-react";
 import { api } from "../services/api";
+
+// Secondary workspace tools live here instead of the sidebar.
+const TOOLS = [
+  { label: "Market Screener", hint: "Filter the whole tape", path: "/screener", icon: Filter },
+  { label: "AI Intelligence", hint: "Model predictions", path: "/ai", icon: BrainCircuit },
+  { label: "Opportunity Scanner", hint: "Ranked setups", path: "/opportunities", icon: Target },
+  { label: "Economic Calendar", hint: "Scheduled events", path: "/calendar", icon: Calendar },
+  { label: "Alerts", hint: "Price triggers", path: "/alerts", icon: Bell },
+  { label: "Research Laboratory", hint: "Experiments", path: "/research", icon: FlaskConical },
+  { label: "Portfolio & Positions", hint: "Exposure", path: "/portfolio", icon: Briefcase },
+  { label: "Risk Command", hint: "Limits & gates", path: "/risk", icon: Shield },
+  { label: "Execution Monitor", hint: "Order lifecycle", path: "/execution", icon: MonitorCheck },
+  { label: "Infrastructure", hint: "Services health", path: "/infrastructure", icon: Server },
+  { label: "Data & Ledger", hint: "Predictions & outcomes", path: "/data", icon: Database },
+  { label: "Reports & Evidence", hint: "Audit trail", path: "/reports", icon: FileText },
+  { label: "Settings", hint: "Workspace config", path: "/settings", icon: Settings },
+];
 
 type Profile = {
   user_id: string;
@@ -339,6 +360,34 @@ export function TraderProfilePage() {
           </div>
         </Panel>
       </div>
+
+      <Panel className="p-0">
+        <PanelHeader>
+          <div className="flex items-center gap-2">
+            <LayoutGrid size={16} />
+            <h3 className="text-base font-semibold text-foreground">Workspace tools</h3>
+          </div>
+          <span className="text-[11px] text-muted-foreground">Moved out of the sidebar</span>
+        </PanelHeader>
+        <div className="grid grid-cols-2 gap-2 p-4 sm:grid-cols-3 lg:grid-cols-4">
+          {TOOLS.map((tool) => {
+            const Icon = tool.icon;
+            return (
+              <Link
+                key={tool.path}
+                to={tool.path}
+                className="group flex items-start gap-2.5 rounded-xl border border-white/[0.06] bg-white/[0.02] px-3 py-2.5 transition hover:border-electric-blue/30 hover:bg-white/[0.04]"
+              >
+                <Icon size={16} className="mt-0.5 shrink-0 text-electric-blue/80" />
+                <span className="min-w-0">
+                  <span className="block truncate text-xs font-medium text-foreground">{tool.label}</span>
+                  <span className="block truncate text-[10px] text-muted-foreground">{tool.hint}</span>
+                </span>
+              </Link>
+            );
+          })}
+        </div>
+      </Panel>
 
       <div className="pt-2">
         <button

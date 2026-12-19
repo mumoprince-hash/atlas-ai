@@ -697,6 +697,298 @@ export const api = {
       method: "POST",
       body: JSON.stringify(payload),
     }),
+
+  // ----------------------------------------------------------------------
+  // Pre-trade recommendations, self-vet, demo trading
+  // ----------------------------------------------------------------------
+  getRecommendations: (params?: {
+    asset_class?: string;
+    limit?: number;
+    account_id?: string;
+    refresh?: boolean;
+    include_no_trade?: boolean;
+    record?: boolean;
+  }) => {
+    const qs = new URLSearchParams();
+    if (params?.asset_class) qs.set("asset_class", params.asset_class);
+    if (params?.limit !== undefined) qs.set("limit", String(params.limit));
+    if (params?.account_id) qs.set("account_id", params.account_id);
+    if (params?.refresh) qs.set("refresh", "true");
+    if (params?.include_no_trade) qs.set("include_no_trade", "true");
+    if (params?.record === false) qs.set("record", "false");
+    const q = qs.toString();
+    return apiRequest<RecommendationsResponse>(`/elite/recommendations${q ? "?" + q : ""}`);
+  },
+
+  getSelfVet: (params?: { samples?: number; refresh?: boolean }) => {
+    const qs = new URLSearchParams();
+    if (params?.samples !== undefined) qs.set("samples", String(params.samples));
+    if (params?.refresh) qs.set("refresh", "true");
+    const q = qs.toString();
+    return apiRequest<SelfVetResponse>(`/elite/self-vet${q ? "?" + q : ""}`);
+  },
+
+  getTrackRecord: (params?: { limit?: number; resolve_pending?: boolean }) => {
+    const qs = new URLSearchParams();
+    if (params?.limit !== undefined) qs.set("limit", String(params.limit));
+    if (params?.resolve_pending === false) qs.set("resolve_pending", "false");
+    const q = qs.toString();
+    return apiRequest<TrackRecordResponse>(`/elite/track-record${q ? "?" + q : ""}`);
+  },
+
+  getDemoAccounts: () =>
+    apiRequest<{ count: number; accounts: DemoAccount[] }>("/elite/demo/account"),
+
+  createDemoAccount: (payload: { account_id: string; name?: string; initial_capital?: number }) =>
+    apiRequest<{ created: boolean; reason: string | null; account: DemoAccount | null }>(
+      "/elite/demo/account",
+      { method: "POST", body: JSON.stringify(payload) }
+    ),
+
+  submitDemoTrade: (payload: {
+    account_id: string;
+    symbol: string;
+    side?: string;
+    quantity?: number;
+    risk_pct?: number;
+  }) =>
+    apiRequest<DemoTradeResponse>("/elite/demo/trade", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+
+  getPaperTrades: (accountId: string, limit = 100) =>
+    apiRequest<{ account_id: string; count: number; trades: PaperTrade[] }>(
+      `/elite/paper/${encodeURIComponent(accountId)}/trades?limit=${limit}`
+    ),
+
+  getPaperPositions: (accountId: string) =>
+    apiRequest<{ account_id: string; count: number; positions: PaperPosition[] }>(
+      `/elite/paper/${encodeURIComponent(accountId)}/positions`
+    ),
+};
+
+/* ------------------------------------------------------------------ */
+/* Pre-trade recommendation / self-vet / demo trading types           */
+/* ------------------------------------------------------------------ */
+export type PriceLevels = {
+  entry: number;
+  stop: number;
+  target: number;
+  risk_per_unit: number;
+  reward_per_unit: number;
+  rr: number;
+};
+
+export type RecommendationSizing = {
+  risk_amount: number;
+  quantity: number;
+  notional: number;
+  actual_risk: number;
+  capped_by_cash: boolean;
+};
+
+export type Recommendation = {
+  symbol: string;
+  asset_class: string;
+  timeframe: string;
+  provider: string;
+  side: "long" | "short" | "no_trade";
+  actionable: boolean;
+  score: number;
+  confidence: number;
+  confidence_pct: number;
+  last_price: number;
+  atr: number | null;
+  change_pct: number | null;
+  reasons: string[];
+  components: Record<string, number>;
+  levels: PriceLevels | null;
+  sizing: RecommendationSizing | null;
+  horizon_bars: number;
+  decision_candle_timestamp: string;
+  decision_bar_index: number;
+  candles: number;
+  data_source: string;
+};
+
+export type SkippedInstrument = {
+  symbol: string;
+  asset_class: string;
+  provider: string;
+  reason: string;
+};
+
+export type RecommendationsResponse = {
+  generated_at: string;
+  live: boolean;
+  universe_size: number;
+  scanned: number;
+  count: number;
+  actionable_count: number;
+  providers: string[];
+  equity: number;
+  risk_pct: number;
+  recommendations: Recommendation[];
+  skipped: SkippedInstrument[];
+  no_trade: Array<{ symbol: string; score: number; reason: string }>;
+  recorded_predictions: number;
+  account_id: string;
+};
+
+export type SelfVetBand = {
+  band: string;
+  samples: number | null;
+  correct: number | null;
+  accuracy_pct: number | null;
+  avg_return_pct: number | null;
+};
+
+export type SelfVetInstrument = {
+  symbol: string;
+  asset_class: string;
+  samples: number;
+  correct: number;
+  accuracy_pct: number | null;
+  avg_return_pct: number | null;
+  long: { samples: number; correct: number };
+  short: { samples: number; correct: number };
+};
+
+export type SelfVetResponse = {
+  generated_at: string;
+  window_bars: number;
+  universe_size: number;
+  evaluated_instruments: number;
+  overall: {
+    samples: number;
+    correct: number;
+    wrong: number;
+    accuracy_pct: number | null;
+    avg_return_pct: number | null;
+  };
+  by_confidence: SelfVetBand[];
+  by_instrument: SelfVetInstrument[];
+  skipped: SkippedInstrument[];
+};
+
+export type PredictionRow = {
+  prediction_id: string;
+  symbol: string;
+  asset_class: string;
+  timeframe: string;
+  side: string;
+  confidence_pct: number;
+  decided_at: string;
+  horizon_bars: number;
+  entry_close: number | null;
+  exit_close: number | null;
+  return_pct: number | null;
+  status: string;
+  correct: boolean | null;
+  data_source: string;
+  reasons: string[];
+};
+
+export type TrackRecordStats = {
+  scored: number;
+  correct: number;
+  wrong: number;
+  accuracy_pct: number | null;
+  avg_return_pct: number | null;
+  avg_confidence_pct: number | null;
+  avg_confidence_when_correct_pct: number | null;
+  avg_confidence_when_wrong_pct: number | null;
+  brier_score: number | null;
+};
+
+export type TrackRecordResponse = {
+  model_id: string;
+  generated_at: string;
+  resolution: { checked: number; matured: number; failed: Array<Record<string, unknown>>; instruments: number };
+  totals: {
+    predictions: number;
+    matured: number;
+    pending: number;
+    insufficient_data: number;
+    invalid: number;
+    unresolved: number;
+  };
+  accuracy: TrackRecordStats;
+  by_instrument: Array<{ symbol: string } & TrackRecordStats>;
+  rows: PredictionRow[];
+};
+
+export type DemoAccount = {
+  account_id: string;
+  name: string;
+  status: string;
+  cash_balance: number;
+  available_balance: number;
+  total_equity: number;
+  realized_pnl: number;
+  unrealized_pnl: number;
+  demo?: boolean;
+};
+
+export type DemoOrder = {
+  order_id: string;
+  symbol: string;
+  side: string;
+  order_type: string;
+  quantity: number;
+  filled_quantity: number;
+  status: string;
+  average_fill_price: number | null;
+  stop_loss_price: number | null;
+  take_profit_price: number | null;
+  fee_total: number;
+  reject_reason: string | null;
+  created_at: string;
+};
+
+export type DemoTradeResponse = {
+  executed: boolean;
+  reason: string;
+  pre_trade: Recommendation | null;
+  risk: {
+    approved: boolean;
+    reason: string;
+    max_allowed_loss: number;
+    proposed_loss: number;
+    equity: number;
+    risk_pct: number;
+  } | null;
+  order: DemoOrder | null;
+  account?: DemoAccount | null;
+};
+
+export type PaperTrade = {
+  trade_id: string;
+  symbol: string;
+  side: string;
+  quantity: number;
+  entry_price: number;
+  exit_price: number;
+  gross_pnl: number;
+  fees: number;
+  net_pnl: number;
+  opened_at: string;
+  closed_at: string;
+  note: string | null;
+};
+
+export type PaperPosition = {
+  position_id: string;
+  symbol: string;
+  side: string;
+  quantity: number;
+  average_entry_price: number;
+  current_mark_price: number;
+  unrealized_pnl: number;
+  stop_loss_price: number | null;
+  take_profit_price: number | null;
+  opened_at: string;
 };
 
 /**

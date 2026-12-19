@@ -20,7 +20,7 @@ import threading
 from datetime import UTC, datetime
 from typing import Any
 
-from fastapi import APIRouter, Query
+from fastapi import APIRouter, HTTPException, Query
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 
@@ -156,8 +156,12 @@ def screener(
 @router.get("/paper/{account_id}/performance")
 def paper_performance(account_id: str) -> dict:
     from atlas.application.api import app_state
+    from atlas.paper.store import PaperStoreError
 
-    return paper_analytics.account_performance(app_state.paper_engine, account_id)
+    try:
+        return paper_analytics.account_performance(app_state.paper_engine, account_id)
+    except PaperStoreError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
 
 
 # ---------------------------------------------------------------------------
@@ -347,3 +351,417 @@ def broker_submit_order(body: SandboxOrderRequest) -> dict:
         current_equity=equity,
     )
     return _serialize_result(result)
+
+
+# ---------------------------------------------------------------------------
+# Pre-trade recommendations (every market with a live provider)
+# ---------------------------------------------------------------------------
+DEMO_STARTING_CAPITAL = 10_000.0
+
+
+def _account_risk(account_id: str) -> tuple[float, float, float]:
+    """Equity, per-trade risk fraction and spendable cash used for sizing."""
+    from atlas.application.api import app_state
+
+    config = app_state.risk_gate.config
+    risk_pct = float(config.max_risk_per_trade_pct)
+    account = app_state.paper_engine.store.get_account(account_id)
+    if account is None:
+        # No account yet: size against the demo default so the preview matches what
+        # /elite/demo/trade will open the account with.
+        return DEMO_STARTING_CAPITAL, risk_pct, DEMO_STARTING_CAPITAL
+    return float(account.total_equity), risk_pct, float(account.available_balance)
+
+
+def _serialize_account(account) -> dict | None:
+    if account is None:
+        return None
+    return {
+        "account_id": account.account_id,
+        "name": account.name,
+        "status": account.status,
+        "cash_balance": float(account.cash_balance),
+        "available_balance": float(account.available_balance),
+        "total_equity": float(account.total_equity),
+        "realized_pnl": float(account.realized_pnl),
+        "unrealized_pnl": float(account.unrealized_pnl),
+    }
+
+
+def _serialize_paper_order(order) -> dict | None:
+    if order is None:
+        return None
+    return {
+        "order_id": order.order_id,
+        "symbol": order.symbol,
+        "side": order.side.value,
+        "order_type": order.order_type.value,
+        "quantity": float(order.quantity),
+        "filled_quantity": float(order.filled_quantity),
+        "status": order.status.value,
+        "average_fill_price": float(order.average_fill_price) if order.average_fill_price else None,
+        "stop_loss_price": float(order.stop_loss_price) if order.stop_loss_price else None,
+        "take_profit_price": float(order.take_profit_price) if order.take_profit_price else None,
+        "fee_total": float(order.fee_total),
+        "reject_reason": order.reject_reason,
+        "created_at": order.created_at,
+    }
+
+
+@router.get("/recommendations")
+def recommendations(
+    asset_class: str | None = None,
+    limit: int = Query(20, ge=1, le=100),
+    account_id: str = "demo",
+    refresh: bool = False,
+    include_no_trade: bool = False,
+    record: bool = True,
+) -> dict:
+    """What to trade right now, ranked, across every market with real data."""
+    from atlas.application.api import app_state
+    from atlas.markets import recommendations as rec_mod
+    from atlas.markets import track_record as track_mod
+
+    equity, risk_pct, cash = _account_risk(account_id)
+    payload = rec_mod.recommend(
+        asset_class=asset_class,
+        limit=limit,
+        equity=equity,
+        risk_pct=risk_pct,
+        max_notional=cash * rec_mod.RISK_HEADROOM,
+        refresh=refresh,
+        include_no_trade=include_no_trade,
+    )
+    # Only live provider data is ever written to the prediction ledger.
+    recorded = (
+        track_mod.persist_predictions(app_state.ledger_service, payload["recommendations"])
+        if payload.get("live") and record
+        else 0
+    )
+    payload["recorded_predictions"] = recorded
+    payload["account_id"] = account_id
+    return payload
+
+
+@router.get("/self-vet")
+def self_vet(samples: int = Query(40, ge=5, le=120), refresh: bool = False) -> dict:
+    """Walk-forward replay of the recommendation model over real history."""
+    from atlas.markets import recommendations as rec_mod
+
+    return rec_mod.self_vet(samples=samples, refresh=refresh)
+
+
+@router.get("/track-record")
+def track_record(limit: int = Query(100, ge=1, le=500), resolve_pending: bool = True) -> dict:
+    """Grade every recorded recommendation: right vs wrong, with percentages."""
+    from atlas.application.api import app_state
+    from atlas.markets import track_record as track_mod
+
+    return track_mod.report(
+        app_state.ledger_service, limit=limit, resolve_pending=resolve_pending
+    )
+
+
+# ---------------------------------------------------------------------------
+# Demo trading (paper engine, RiskGate authoritative)
+# ---------------------------------------------------------------------------
+class DemoAccountRequest(BaseModel):
+    account_id: str = "demo"
+    name: str = "Demo Trading"
+    initial_capital: float = 10_000.0
+
+
+class DemoTradeRequest(BaseModel):
+    account_id: str = "demo"
+    symbol: str
+    side: str | None = None
+    quantity: float | None = None
+    risk_pct: float | None = None
+
+
+@router.get("/demo/account")
+def demo_accounts() -> dict:
+    from atlas.application.api import app_state
+
+    accounts = app_state.paper_engine.list_accounts()
+    return {
+        "count": len(accounts),
+        "accounts": [
+            {**_serialize_account(a), "demo": bool((getattr(a, "metadata", None) or {}).get("demo"))}
+            for a in accounts
+        ],
+    }
+
+
+@router.post("/demo/account")
+def create_demo_account(body: DemoAccountRequest) -> dict:
+    from atlas.application.api import app_state
+
+    existing = app_state.paper_engine.store.get_account(body.account_id)
+    if existing is not None:
+        return {"created": False, "reason": "account already exists", "account": _serialize_account(existing)}
+    account = app_state.paper_engine.create_account(
+        account_id=body.account_id,
+        name=body.name,
+        initial_capital=body.initial_capital,
+        metadata={"demo": True, "created_via": "demo_endpoint", "paper_only": True},
+    )
+    return {"created": True, "reason": None, "account": _serialize_account(account)}
+
+
+@router.post("/demo/trade")
+def demo_trade(body: DemoTradeRequest) -> dict:
+    """Execute a demo trade that *requires* a live pre-trade read and RiskGate approval."""
+    from atlas.application.api import app_state
+    from atlas.markets import recommendations as rec_mod
+    from atlas.markets import track_record as track_mod
+    from atlas.models import Side, TradeProposal
+    from atlas.paper.store import PaperStoreError
+
+    symbol = body.symbol.strip()
+    market = rec_mod.market_for(symbol)
+    if market is None:
+        return {
+            "executed": False,
+            "reason": f"{symbol} is not in the live recommendation universe (no configured provider)",
+            "pre_trade": None,
+            "risk": None,
+            "order": None,
+        }
+
+    account = app_state.paper_engine.store.get_account(body.account_id)
+    if account is None:
+        try:
+            account = app_state.paper_engine.create_account(
+                account_id=body.account_id,
+                name=f"Demo {body.account_id}",
+                initial_capital=10_000.0,
+                metadata={"demo": True, "created_via": "demo_trade", "paper_only": True},
+            )
+        except PaperStoreError as exc:
+            return {"executed": False, "reason": str(exc), "pre_trade": None, "risk": None, "order": None}
+
+    equity = float(account.total_equity)
+    cash = float(account.available_balance)
+    config = app_state.risk_gate.config
+    risk_pct = float(body.risk_pct) if body.risk_pct is not None else float(config.max_risk_per_trade_pct)
+    read = rec_mod.recommend(
+        asset_class=market.asset_class,
+        limit=100,
+        equity=equity,
+        risk_pct=risk_pct,
+        max_notional=cash * rec_mod.RISK_HEADROOM,
+        include_no_trade=True,
+    )
+    item = next((i for i in read["recommendations"] if i["symbol"] == symbol), None)
+    if item is None:
+        return {
+            "executed": False,
+            "reason": "no live market data for this symbol right now",
+            "pre_trade": None,
+            "risk": None,
+            "order": None,
+        }
+
+    side = item["side"]
+    if side == "no_trade":
+        return {
+            "executed": False,
+            "reason": "ATLAS has no actionable edge on this symbol (score inside the neutral band)",
+            "pre_trade": item,
+            "risk": None,
+            "order": None,
+        }
+    order_side = "buy" if side == "long" else "sell"
+    if body.side:
+        # Accept both vocabularies: the ideas feed says long/short, orders say buy/sell.
+        requested = {"long": "buy", "buy": "buy", "short": "sell", "sell": "sell"}.get(
+            body.side.strip().lower()
+        )
+        if requested is None:
+            return {
+                "executed": False,
+                "reason": f"unknown side '{body.side}' (expected long/short or buy/sell)",
+                "pre_trade": item,
+                "risk": None,
+                "order": None,
+            }
+        if requested != order_side:
+            return {
+                "executed": False,
+                "reason": f"requested side '{body.side}' contradicts the live read ({side})",
+                "pre_trade": item,
+                "risk": None,
+                "order": None,
+            }
+
+    levels = item["levels"]
+    sizing = rec_mod.size_position(
+        equity=equity,
+        risk_pct=risk_pct,
+        entry=levels["entry"],
+        stop=levels["stop"],
+        max_notional=cash * rec_mod.RISK_HEADROOM,
+    )
+    quantity = float(body.quantity) if body.quantity is not None else float(sizing["quantity"])
+    if quantity <= 0:
+        return {
+            "executed": False,
+            "reason": "no spendable cash on this account (open positions use the available balance)",
+            "pre_trade": item,
+            "risk": None,
+            "order": None,
+        }
+
+    proposal = TradeProposal(
+        symbol=symbol,
+        side=Side(order_side),
+        entry_price=float(levels["entry"]),
+        stop_price=float(levels["stop"]),
+        quantity=quantity,
+        rationale="demo trade from live recommendation",
+        created_at=datetime.now(UTC),
+    )
+    decision = app_state.risk_gate.evaluate(proposal, current_equity=equity, mode="paper")
+    risk_payload = {
+        "approved": decision.approved,
+        "reason": decision.reason,
+        "max_allowed_loss": decision.max_allowed_loss,
+        "proposed_loss": round(abs(proposal.entry_price - proposal.stop_price) * quantity, 2),
+        "equity": equity,
+        "risk_pct": risk_pct,
+    }
+    if not decision.approved:
+        return {
+            "executed": False,
+            "reason": f"RiskGate rejected the order: {decision.reason}",
+            "pre_trade": item,
+            "risk": risk_payload,
+            "order": None,
+        }
+
+    if order_side == "sell" and not app_state.paper_engine.allow_short:
+        if app_state.paper_engine.store.get_open_position(body.account_id, symbol) is None:
+            return {
+                "executed": False,
+                "reason": (
+                    "SELL setups are reported but not executable: this paper engine has short "
+                    "selling disabled and the account holds no long to reduce"
+                ),
+                "pre_trade": item,
+                "risk": risk_payload,
+                "order": None,
+            }
+
+    stamp = datetime.now(UTC).strftime("%Y%m%d%H%M")
+    idempotency_key = f"demo:{body.account_id}:{symbol}:{order_side}:{levels['entry']}:{stamp}"
+    try:
+        order = app_state.paper_engine.submit_order(
+            account_id=body.account_id,
+            symbol=symbol,
+            side=order_side,
+            order_type="market",
+            quantity=quantity,
+            idempotency_key=idempotency_key,
+            reference_price=levels["entry"],
+            stop_loss_price=levels["stop"],
+            take_profit_price=levels["target"],
+            note="demo trade from live recommendation",
+            metadata={"confidence": item["confidence"], "reasons": item["reasons"]},
+        )
+    except Exception as exc:  # noqa: BLE001 - surface engine failures verbatim
+        return {
+            "executed": False,
+            "reason": f"{type(exc).__name__}: {exc}",
+            "pre_trade": item,
+            "risk": risk_payload,
+            "order": None,
+        }
+
+    executed = order.status.value in {"FILLED", "PARTIALLY_FILLED", "ACCEPTED"}
+    # Link the trade to the prediction that justified it (paper -> prediction audit).
+    try:
+        history = [
+            p
+            for p in app_state.ledger_service.list_predictions(model_id=track_mod.MODEL_ID)
+            if p.instrument == symbol
+        ]
+        if history:
+            app_state.ledger_service.link_prediction(
+                history[-1].prediction_id,
+                account_id=body.account_id,
+                order_id=order.order_id,
+                link_type="demo_trade",
+                metadata={"execution_id": order.order_id, "side": order_side},
+            )
+    except Exception:  # noqa: BLE001 - audit linking is best effort
+        pass
+
+    refreshed = app_state.paper_engine.store.get_account(body.account_id)
+    return {
+        "executed": executed,
+        "reason": order.reject_reason or f"order {order.status.value.lower()}",
+        "pre_trade": item,
+        "risk": risk_payload,
+        "order": _serialize_paper_order(order),
+        "account": _serialize_account(refreshed),
+    }
+
+
+@router.get("/paper/{account_id}/positions")
+def paper_positions(account_id: str) -> dict:
+    from atlas.application.api import app_state
+    from atlas.paper.models import PositionStatus
+
+    positions = [
+        p
+        for p in app_state.paper_engine.store.list_positions(account_id)
+        if p.status == PositionStatus.OPEN
+    ]
+    return {
+        "account_id": account_id,
+        "count": len(positions),
+        "positions": [
+            {
+                "position_id": p.position_id,
+                "symbol": p.symbol,
+                "side": p.side.value,
+                "quantity": float(p.quantity),
+                "average_entry_price": float(p.average_entry_price),
+                "current_mark_price": float(p.current_mark_price),
+                "unrealized_pnl": float(p.unrealized_pnl),
+                "stop_loss_price": float(p.stop_loss_price) if p.stop_loss_price else None,
+                "take_profit_price": float(p.take_profit_price) if p.take_profit_price else None,
+                "opened_at": p.opened_at,
+            }
+            for p in positions
+        ],
+    }
+
+
+@router.get("/paper/{account_id}/trades")
+def paper_trades(account_id: str, limit: int = Query(100, ge=1, le=500)) -> dict:
+    from atlas.application.api import app_state
+
+    trades = list(reversed(app_state.paper_engine.store.list_trades(account_id)))[:limit]
+    return {
+        "account_id": account_id,
+        "count": len(trades),
+        "trades": [
+            {
+                "trade_id": t.trade_id,
+                "symbol": t.symbol,
+                "side": t.side.value,
+                "quantity": float(t.quantity),
+                "entry_price": float(t.entry_price),
+                "exit_price": float(t.exit_price),
+                "gross_pnl": float(t.gross_pnl),
+                "fees": float(t.fees),
+                "net_pnl": float(t.net_pnl),
+                "opened_at": t.opened_at,
+                "closed_at": t.closed_at,
+                "note": t.note,
+            }
+            for t in trades
+        ],
+    }

@@ -1,10 +1,11 @@
 // ATLAS Application Sidebar Navigation
+// Kept deliberately short: eight destinations a trader actually opens. Every
+// secondary workspace tool lives on the Profile page instead of here.
 import { useState } from "react";
 import { NavLink } from "react-router-dom";
 import {
-  LayoutDashboard, LineChart, BrainCircuit, Target, User, Calendar, Bell, BookOpen, FlaskConical, Briefcase,
-  Shield, ArrowLeftRight, Activity, Server, Database, FileText, Settings,
-  PanelLeftClose, PanelLeftOpen, Radio, Terminal, Filter, Bot,
+  LayoutDashboard, LineChart, Activity, Target, User, ArrowLeftRight,
+  PanelLeftClose, PanelLeftOpen, Radio, Terminal, Bot,
 } from "lucide-react";
 import { cn } from "../lib/utils";
 import { useAppState } from "../store";
@@ -12,24 +13,12 @@ import { useAppState } from "../store";
 const NAV_ITEMS = [
   { label: "Command Center", icon: LayoutDashboard, path: "/" },
   { label: "Terminal Overview", icon: Terminal, path: "/terminal" },
-  { label: "Market Observatory", icon: LineChart, path: "/market" },
-  { label: "Market Screener", icon: Filter, path: "/screener" },
-  { label: "AI Intelligence", icon: BrainCircuit, path: "/ai" },
-  { label: "Strategy Agent", icon: Bot, path: "/agent" },
-  { label: "Opportunity Scanner", icon: Target, path: "/opportunities" },
-  { label: "Trader Profile", icon: User, path: "/profile" },
-  { label: "Economic Calendar", icon: Calendar, path: "/calendar" },
-  { label: "Alerts", icon: Bell, path: "/alerts" },
-  { label: "Trade Journal", icon: BookOpen, path: "/journal" },
-  { label: "Research Laboratory", icon: FlaskConical, path: "/research" },
-  { label: "Portfolio & Positions", icon: Briefcase, path: "/portfolio" },
-  { label: "Risk Command Center", icon: Shield, path: "/risk" },
+  { label: "Markets", icon: LineChart, path: "/market" },
+  { label: "Trade Ideas", icon: Target, path: "/ideas" },
   { label: "Trade Desk", icon: ArrowLeftRight, path: "/trade" },
-  { label: "Execution Monitor", icon: Activity, path: "/execution" },
-  { label: "Infrastructure & Services", icon: Server, path: "/infrastructure" },
-  { label: "Data & Ledger", icon: Database, path: "/data" },
-  { label: "Reports & Evidence", icon: FileText, path: "/reports" },
-  { label: "Settings", icon: Settings, path: "/settings" },
+  { label: "AI Assistant", icon: Bot, path: "/agent" },
+  { label: "Track Record", icon: Activity, path: "/track-record" },
+  { label: "Profile", icon: User, path: "/profile" },
 ];
 
 export function Sidebar() {
