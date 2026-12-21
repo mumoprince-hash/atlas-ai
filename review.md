@@ -146,4 +146,32 @@ New capability delivered in the same pass (commit `cc0cb0d`):
 
 Honest limits of the new capability: only crypto (Coinbase) and FX (ECB) have providers, so the "all markets" claim is bounded by that list and every gap is surfaced in the UI; the paper engine has short selling disabled, so SHORT reads are reported but not executable; live ledger accuracy stays `pending` until each horizon matures, and the walk-forward numbers overlap by horizon, so they measure behaviour, not a forward guarantee.
 
+---
+
+## 9. Post-review corrective pass (2026-12-21, third)
+
+This pass removes the three limits §8 disclosed.
+
+| Item | State in §8 | Verified state now | Fix / evidence |
+|---|---|---|---|
+| "All markets" coverage | Only Coinbase crypto (1h) + ECB FX (1d) had providers; stocks / ETFs / indices / metals / commodities were always `skipped` | 35 instruments scanned across **7 asset classes** through 3 providers (coinbase, frankfurter, yahoo) | Reused the existing `atlas.markets.yahoo.YahooAdapter` (public chart API, no key) in the recommendation universe; registry gained MSFT/NVDA/TSLA/AMZN/META. Live: `/elite/recommendations` → `scanned=35`, `providers=[coinbase, frankfurter, yahoo]`, only `BTC/USDT` (kraken, no adapter) still reported as skipped |
+| SHORT executability | Paper engine had `allow_short=False`; SELL setups returned "not executable" | SHORT reads fill end-to-end | Engine constructed with `allow_short=True`; the refusal branch was deleted. Live: demo SHORT on XLM/USD filled 32,288 units ($3,638 notional, $49.74 risk), stop above entry |
+| Short accounting | `total_equity = cash + long value` — enabling shorts alone would have over-stated equity by the short notional (9997 → 13634 on one trade) | Equity and free cash subtract the short liability, and the reconcile check uses the same identity | Fixed in `paper/engine.py` (`+ long − short`; `available = cash − short value`), plus a public `refresh_account()` used by the read endpoints so displayed equity is never a stale order-time snapshot |
+| `/elite/paper/default/performance` | 404 — no `default` account existed | 200 | Bootstrap creates `demo` and `default` paper accounts on startup when missing |
+| Sizing honesty | With a fully allocated account the engine proposed $0.01 notional "trades" | Blocked with an explicit reason instead of dust | `size_position` returns `blocked_reason` when the cash-capped notional is below 0.1 % of equity; the ideas feed disables the trade button and the demo endpoint returns the reason |
+| Demo position management | Open positions could only be inspected, so capital could never be freed | `POST /elite/paper/{account_id}/positions/{position_id}/close` flattens at the current mark through the same engine/fills/fees | Verified live: LTC/USD closed, $6,579 returned to available balance |
+| Sandbox broker routing | Unverified | Attempted; **still not verifiable** | Request now returns a clean `submitted=false` result instead of a 500: `kraken_demo transport error: ConnectError [SSL: UNEXPECTED_EOF_WHILE_READING]`. Independently probed with curl: `api.demo.kraken.com` does not complete a TLS handshake through the local proxy and does not accept a direct connection — the host, not the code, is the blocker |
+
+**Live evidence (this pass)**
+
+- Backend: `pytest -q` → **1056 passed, 3 skipped** in 5m36s (three new cases: universe class coverage, yahoo routing, short execution + close).
+- `/elite/recommendations?limit=8` → 35/35 scanned, 23 actionable; real sizes, e.g. META long 1.77 sh ($1,258 notional, $49.7 risk), WTI/XAU/USD short setups with yahoo prices.
+- `/elite/self-vet?samples=30` → 702 samples, 47.29 % directional accuracy, avg −0.24 % per call (honest, below coin-flip).
+- `/elite/track-record` → 41 predictions recorded, 0 matured (all recorded today or on the weekend bar, so no horizon has elapsed yet — not a grading failure).
+- Frontend: `npm run build` exit 0; `npm test -- --run` 21 passed. `TradeIdeasPage` gained 5 asset-class filters and blocked-size handling; `TrackRecordPage` gained per-position Close.
+- Browser walkthrough: `/ideas` → "Markets scanned 35/35" (coinbase · frankfurter · yahoo), 23 cards across crypto, forex, stocks, commodities and metals, each with entry/stop/target and a Demo trade button; `/track-record` → walk-forward accuracy 44.4 % (400/900 calls), 51 ledger rows, 3 open positions (including an XLM/USD SHORT) each with a Close button.
+
+Remaining honest limits: walk-forward accuracy is 47.3 %, i.e. the model does **not** currently beat chance on its own history; live-ledger accuracy stays empty until horizons mature; the Markets/Observatory chart still serves Coinbase only (the recommendation engine, not the chart page, is the multi-asset surface); and the Kraken demo sandbox cannot be exercised while its host is unreachable.
+
+
 

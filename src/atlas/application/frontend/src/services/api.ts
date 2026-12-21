@@ -766,6 +766,22 @@ export const api = {
     apiRequest<{ account_id: string; count: number; positions: PaperPosition[] }>(
       `/elite/paper/${encodeURIComponent(accountId)}/positions`
     ),
+
+  closePaperPosition: (accountId: string, positionId: string) =>
+    apiRequest<{
+      closed: boolean;
+      reason: string;
+      position_id: string;
+      symbol: string;
+      side: string;
+      quantity: number;
+      reference_price: number;
+      order: DemoOrder | null;
+      account: DemoAccount | null;
+    }>(
+      `/elite/paper/${encodeURIComponent(accountId)}/positions/${encodeURIComponent(positionId)}/close`,
+      { method: "POST" }
+    ),
 };
 
 /* ------------------------------------------------------------------ */
@@ -786,6 +802,7 @@ export type RecommendationSizing = {
   notional: number;
   actual_risk: number;
   capped_by_cash: boolean;
+  blocked_reason?: string | null;
 };
 
 export type Recommendation = {

@@ -147,10 +147,33 @@ def test_scan_covers_whole_universe_and_reports_skips():
     scan = rec.scan_markets(refresh=True, candle_getter=fake_getter(1.0))
     assert scan["universe_size"] == len(rec.UNIVERSE)
     assert scan["scanned"] == len(rec.UNIVERSE)
-    # Registry instruments with no provider (yahoo/kraken) are reported, not hidden.
+    # Registry instruments that still have no provider (kraken) are reported, not hidden.
     symbols = {s["symbol"] for s in scan["skipped"]}
-    assert "AAPL" in symbols
+    assert "BTC/USDT" in symbols
     assert all("reason" in s for s in scan["skipped"])
+
+
+def test_universe_covers_every_served_asset_class():
+    classes = {m.asset_class for m in rec.UNIVERSE}
+    assert {"crypto", "forex", "stocks", "etf", "indices", "metals", "commodities"} <= classes
+    yahoo_markets = [m for m in rec.UNIVERSE if m.provider == "yahoo"]
+    assert yahoo_markets, "yahoo coverage must be wired"
+    assert all(m.timeframe == "1d" for m in yahoo_markets)
+
+
+def test_default_getter_routes_yahoo_instruments(monkeypatch):
+    calls: dict[str, tuple] = {}
+
+    class StubYahoo:
+        def fetch(self, source_symbol: str, timeframe: str, bars: int):
+            calls["args"] = (source_symbol, timeframe, bars)
+            return make_candles("SPX", n=bars, drift=1.0, timeframe="1d")
+
+    monkeypatch.setattr(rec, "_yahoo_adapter", lambda: StubYahoo())
+    candles = rec.default_candle_getter("SPX", "1d", 80)
+    # Canonical app id maps onto the provider ticker.
+    assert calls["args"] == ("^GSPC", "1d", 80)
+    assert candles
 
 
 def test_scan_records_per_instrument_failures():
@@ -340,3 +363,32 @@ def test_demo_trade_accepts_long_short_vocabulary(monkeypatch):
         json={"account_id": "demo", "symbol": "BTC/USD", "side": "hold"},
     )
     assert "unknown side" in resp.json()["reason"]
+
+
+def test_demo_trade_executes_a_short_and_keeps_equity_honest(monkeypatch):
+    """SHORT reads must fill, stop above entry, and not inflate account equity."""
+    monkeypatch.setattr(rec, "default_candle_getter", fake_getter(-1.0))
+    rec.reset_cache()
+    client = TestClient(app)
+    account_id = "short-exec-test"
+    client.post("/elite/demo/account", json={"account_id": account_id, "initial_capital": 10_000})
+
+    resp = client.post("/elite/demo/trade", json={"account_id": account_id, "symbol": "BTC/USD"})
+    data = resp.json()
+    assert data["executed"] is True, data["reason"]
+    order = data["order"]
+    assert order["side"] == "sell"
+    assert order["status"] == "FILLED"
+    # Stop sits above the entry for a short.
+    assert float(order["stop_loss_price"]) > float(order["average_fill_price"])
+    # Short proceeds live in cash; equity must stay near the starting balance.
+    assert data["account"]["total_equity"] == pytest.approx(10_000.0, rel=0.02)
+
+    # The position can be flattened again through the close endpoint.
+    positions = client.get(f"/elite/paper/{account_id}/positions").json()["positions"]
+    assert len(positions) == 1
+    closed = client.post(
+        f"/elite/paper/{account_id}/positions/{positions[0]['position_id']}/close"
+    ).json()
+    assert closed["closed"] is True
+    assert client.get(f"/elite/paper/{account_id}/positions").json()["count"] == 0

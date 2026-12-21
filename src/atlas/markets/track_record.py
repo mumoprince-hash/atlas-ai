@@ -29,7 +29,7 @@ MAX_RESOLVE = 400
 # Only predictions sourced from a real provider are graded. Anything recorded
 # from synthetic/injected candles can never be honestly resolved, so it is
 # excluded rather than counted as a pass or a fail.
-REAL_SOURCES = frozenset({"coinbase", "frankfurter"})
+REAL_SOURCES = frozenset({"coinbase", "frankfurter", "yahoo"})
 
 
 def _gradeable(ledger_service: LedgerService, limit: int | None = None) -> list:

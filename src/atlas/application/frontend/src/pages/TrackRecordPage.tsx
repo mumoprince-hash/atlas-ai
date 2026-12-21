@@ -28,6 +28,7 @@ export function TrackRecordPage() {
   const [positions, setPositions] = useState<PaperPosition[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
+  const [busyPosition, setBusyPosition] = useState<string | null>(null);
 
   const load = useCallback(
     async (refresh = false) => {
@@ -76,6 +77,21 @@ export function TrackRecordPage() {
   useEffect(() => {
     void loadDemo();
   }, [loadDemo]);
+
+  const closePosition = async (positionId: string) => {
+    setBusyPosition(positionId);
+    setError("");
+    try {
+      await api.closePaperPosition(accountId, positionId);
+      await loadDemo();
+      const accts = await api.getDemoAccounts().catch(() => null);
+      if (accts) setAccounts(accts.accounts ?? []);
+    } catch (e: any) {
+      setError(e?.message || "Could not close the position");
+    } finally {
+      setBusyPosition(null);
+    }
+  };
 
   const demoPnl = trades.reduce((sum, t) => sum + (t.net_pnl ?? 0), 0);
   const live = record?.accuracy;
@@ -266,6 +282,7 @@ export function TrackRecordPage() {
                   <TableHeaderCell className="text-right">Stop</TableHeaderCell>
                   <TableHeaderCell className="text-right">Target</TableHeaderCell>
                   <TableHeaderCell className="text-right">uPnL</TableHeaderCell>
+                  <TableHeaderCell className="text-right">Manage</TableHeaderCell>
                 </tr>
               </TableHeader>
               <TableBody>
@@ -282,6 +299,16 @@ export function TrackRecordPage() {
                     <TableCell className="text-right mono text-emerald-300">{p.take_profit_price ?? "—"}</TableCell>
                     <TableCell className={cn("text-right mono", p.unrealized_pnl >= 0 ? "text-emerald-300" : "text-red-300")}>
                       {p.unrealized_pnl.toFixed(4)}
+                    </TableCell>
+                    <TableCell className="text-right">
+                      <Button
+                        size="sm"
+                        variant="secondary"
+                        onClick={() => void closePosition(p.position_id)}
+                        disabled={busyPosition === p.position_id}
+                      >
+                        {busyPosition === p.position_id ? "Closing…" : "Close"}
+                      </Button>
                     </TableCell>
                   </TableRow>
                 ))}

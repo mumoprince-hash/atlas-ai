@@ -16,6 +16,11 @@ const MARKETS = [
   { id: "all", label: "All markets" },
   { id: "crypto", label: "Crypto (Coinbase 1h)" },
   { id: "forex", label: "Forex (ECB 1d)" },
+  { id: "stocks", label: "Stocks (Yahoo 1d)" },
+  { id: "etf", label: "ETFs (Yahoo 1d)" },
+  { id: "indices", label: "Indices (Yahoo 1d)" },
+  { id: "metals", label: "Metals (Yahoo 1d)" },
+  { id: "commodities", label: "Commodities (Yahoo 1d)" },
 ];
 
 function fmt(value: number | null | undefined, digits = 4): string {
@@ -301,12 +306,14 @@ function IdeaCard({
 
       <div className="flex flex-wrap items-center justify-between gap-3 border-t border-white/[0.06] pt-3">
         <div className="text-[11px] text-muted-foreground">
-          {idea.sizing
-            ? `size ${fmt(idea.sizing.quantity)} · risk $${idea.sizing.actual_risk.toFixed(2)} of $${idea.sizing.notional.toFixed(0)} notional${idea.sizing.capped_by_cash ? " (capped by cash)" : ""}`
-            : "size unavailable"}
+          {idea.sizing?.blocked_reason
+            ? idea.sizing.blocked_reason
+            : idea.sizing
+              ? `size ${fmt(idea.sizing.quantity)} · risk $${idea.sizing.actual_risk.toFixed(2)} of $${idea.sizing.notional.toFixed(0)} notional${idea.sizing.capped_by_cash ? " (capped by cash)" : ""}`
+              : "size unavailable"}
           {level && ` · RR ${level.rr}:1`}
         </div>
-        <Button size="sm" onClick={onTrade} disabled={busy || disabled}>
+        <Button size="sm" onClick={onTrade} disabled={busy || disabled || Boolean(idea.sizing?.blocked_reason)}>
           {busy ? "Placing…" : <>Demo trade <ArrowRight size={13} /></>}
         </Button>
       </div>

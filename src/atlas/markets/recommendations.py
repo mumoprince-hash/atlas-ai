@@ -20,9 +20,11 @@ Data sources wired today
 ------------------------
 - ``coinbase`` (hourly public candles) for digital assets
 - ``frankfurter`` (ECB daily reference rates) for FX majors
+- ``yahoo`` (public daily chart API) for equities, ETFs, indices, metals and
+  commodities
 
-Stocks / indices / commodities / metals from :mod:`atlas.markets.registry` have
-no configured provider and are therefore always reported as skipped.
+Registry instruments that still have no provider (e.g. Kraken-only ``BTC/USDT``)
+are reported in ``skipped`` with the reason, never synthesized.
 """
 from __future__ import annotations
 
@@ -50,6 +52,9 @@ TARGET_R_MULTIPLE = 2.0
 # Size a hair inside the risk budget: the RiskGate compares the realised loss with
 # the per-trade limit, and sizing to the exact boundary gets rejected by float error.
 RISK_HEADROOM = 0.995
+# Anything smaller than this fraction of equity is dust, not a position: report it
+# as blocked instead of proposing an untradeable quantity.
+MIN_NOTIONAL_FRACTION = 0.001
 
 
 # ---------------------------------------------------------------------------
@@ -93,9 +98,20 @@ FOREX_SYMBOLS: tuple[str, ...] = (
     "NZD/USD",
 )
 
+STOCK_SYMBOLS: tuple[str, ...] = ("AAPL", "MSFT", "NVDA", "TSLA", "AMZN", "META")
+ETF_SYMBOLS: tuple[str, ...] = ("SPY", "QQQ")
+INDEX_SYMBOLS: tuple[str, ...] = ("SPX", "NDX")
+METAL_SYMBOLS: tuple[str, ...] = ("XAU/USD", "XAG/USD")
+COMMODITY_SYMBOLS: tuple[str, ...] = ("WTI", "NATGAS")
+
 UNIVERSE: tuple[Market, ...] = tuple(
     [Market(s, "crypto", "1h", "coinbase", 6) for s in CRYPTO_SYMBOLS]
     + [Market(s, "forex", "1d", "frankfurter", 1) for s in FOREX_SYMBOLS]
+    + [Market(s, "stocks", "1d", "yahoo", 1) for s in STOCK_SYMBOLS]
+    + [Market(s, "etf", "1d", "yahoo", 1) for s in ETF_SYMBOLS]
+    + [Market(s, "indices", "1d", "yahoo", 1) for s in INDEX_SYMBOLS]
+    + [Market(s, "metals", "1d", "yahoo", 1) for s in METAL_SYMBOLS]
+    + [Market(s, "commodities", "1d", "yahoo", 1) for s in COMMODITY_SYMBOLS]
 )
 
 UNIVERSE_BY_SYMBOL: dict[str, Market] = {m.symbol: m for m in UNIVERSE}
@@ -124,6 +140,28 @@ def _normalize(candle: Any, symbol: str, timeframe: str, source: str, asset_clas
     raise ValueError(f"unsupported candle type: {type(candle)!r}")
 
 
+_YAHOO_LOCK = threading.Lock()
+_YAHOO_ADAPTER: Any = None
+
+
+def _yahoo_adapter() -> Any:
+    """Shared Yahoo adapter (public chart endpoint, no credentials)."""
+    global _YAHOO_ADAPTER
+    with _YAHOO_LOCK:
+        if _YAHOO_ADAPTER is None:
+            from atlas.markets.yahoo import YahooAdapter
+
+            _YAHOO_ADAPTER = YahooAdapter()
+        return _YAHOO_ADAPTER
+
+
+def _yahoo_symbol(symbol: str) -> str:
+    """Map an app canonical id (``SPX``) to the provider ticker (``^GSPC``)."""
+    from atlas.markets.registry import resolve
+
+    return resolve(symbol).source_symbol
+
+
 def default_candle_getter(symbol: str, timeframe: str = "1h", bars: int = BARS) -> list[Candle]:
     """Live candle source routed to whichever provider actually serves ``symbol``.
 
@@ -135,6 +173,11 @@ def default_candle_getter(symbol: str, timeframe: str = "1h", bars: int = BARS) 
     # Imported lazily: api.py includes the elite router which imports this module.
     from atlas.application.api import app_state  # noqa: WPS433
 
+    if provider == "yahoo":
+        out = _yahoo_adapter().fetch(_yahoo_symbol(symbol), timeframe, bars)
+        if not out:
+            raise ValueError(f"yahoo returned no candles for {symbol!r}")
+        return out
     if provider == "frankfurter":
         raw = app_state.forex_adapter.fetch(symbol, timeframe, bars)
         out = [_normalize(c, symbol, timeframe, "frankfurter", "forex") for c in raw]
@@ -620,6 +663,7 @@ def size_position(
     risk_amount = max(0.0, float(equity) * float(risk_pct) * RISK_HEADROOM)
     distance = abs(float(entry) - float(stop))
     cash_cap = equity if max_notional is None else min(equity, max(0.0, float(max_notional)))
+    min_notional = max(1.0, float(equity) * MIN_NOTIONAL_FRACTION)
     if distance <= 0 or entry <= 0 or cash_cap <= 0:
         return {
             "risk_amount": round(risk_amount, 2),
@@ -627,6 +671,11 @@ def size_position(
             "notional": 0.0,
             "actual_risk": 0.0,
             "capped_by_cash": cash_cap <= 0,
+            "blocked_reason": (
+                f"no spendable cash (free balance {max(0.0, cash_cap):,.2f})"
+                if cash_cap <= 0
+                else None
+            ),
         }
     quantity = risk_amount / distance
     notional = quantity * entry
@@ -635,12 +684,28 @@ def size_position(
         quantity = cash_cap / entry
         notional = quantity * entry
         capped = True
+    if notional < min_notional:
+        # A capped order below a cent-scale size is dust, not a trade. Say so
+        # instead of submitting an untradeable quantity.
+        return {
+            "risk_amount": round(risk_amount, 2),
+            "quantity": 0.0,
+            "notional": 0.0,
+            "actual_risk": 0.0,
+            "capped_by_cash": True,
+            "blocked_reason": (
+                f"only {max(0.0, cash_cap):,.2f} of spendable cash is free; "
+                f"a tradable size needs at least {min_notional:,.2f} — close or reduce "
+                "an open position to free capital"
+            ),
+        }
     return {
         "risk_amount": round(risk_amount, 2),
         "quantity": round(quantity, 8),
         "notional": round(notional, 2),
         "actual_risk": round(quantity * distance, 2),
         "capped_by_cash": capped,
+        "blocked_reason": None,
     }
 
 

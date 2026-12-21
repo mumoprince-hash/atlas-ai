@@ -34,6 +34,11 @@ INSTRUMENTS: tuple[Instrument, ...] = (
     Instrument("BTC/USDT", "kraken", "XBTUSD", "crypto", "Bitcoin / Tether"),
     # Stocks and ETFs
     Instrument("AAPL", "yahoo", "AAPL", "stocks", "Apple Inc."),
+    Instrument("MSFT", "yahoo", "MSFT", "stocks", "Microsoft Corp."),
+    Instrument("NVDA", "yahoo", "NVDA", "stocks", "NVIDIA Corp."),
+    Instrument("TSLA", "yahoo", "TSLA", "stocks", "Tesla Inc."),
+    Instrument("AMZN", "yahoo", "AMZN", "stocks", "Amazon.com Inc."),
+    Instrument("META", "yahoo", "META", "stocks", "Meta Platforms Inc."),
     Instrument("SPY", "yahoo", "SPY", "etf", "SPDR S&P 500 ETF"),
     Instrument("QQQ", "yahoo", "QQQ", "etf", "Invesco QQQ Trust"),
     # Commodities

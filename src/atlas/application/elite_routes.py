@@ -159,6 +159,7 @@ def paper_performance(account_id: str) -> dict:
     from atlas.paper.store import PaperStoreError
 
     try:
+        app_state.paper_engine.refresh_account(account_id)
         return paper_analytics.account_performance(app_state.paper_engine, account_id)
     except PaperStoreError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
@@ -306,7 +307,17 @@ def broker_submit_order(body: SandboxOrderRequest) -> dict:
             "order": None,
         }
 
-    account = app_state.paper_engine.get_account(body.account_id)
+    account = app_state.paper_engine.store.get_account(body.account_id)
+    if account is None:
+        return {
+            "submitted": False,
+            "reason": f"unknown paper account: {body.account_id}",
+            "risk_approved": False,
+            "max_allowed_loss": 0.0,
+            "broker": adapter.name,
+            "risk_reason": None,
+            "order": None,
+        }
     equity = float(account.total_equity)
     entry = body.entry_price or body.limit_price or body.reference_price
     if entry is None or entry <= 0:
@@ -343,13 +354,24 @@ def broker_submit_order(body: SandboxOrderRequest) -> dict:
         stop_price=body.stop_loss_price,
         client_order_id=body.client_order_id,
     )
-    result = submit_through_riskgate(
-        adapter,
-        request,
-        proposal,
-        RiskGate(RiskConfig()),
-        current_equity=equity,
-    )
+    try:
+        result = submit_through_riskgate(
+            adapter,
+            request,
+            proposal,
+            RiskGate(RiskConfig()),
+            current_equity=equity,
+        )
+    except Exception as exc:  # noqa: BLE001 - broker transport failure is a result, not a crash
+        return {
+            "submitted": False,
+            "reason": f"{adapter.name} transport error: {type(exc).__name__}: {exc}"[:300],
+            "risk_approved": True,
+            "max_allowed_loss": 0.0,
+            "broker": adapter.name,
+            "risk_reason": None,
+            "order": None,
+        }
     return _serialize_result(result)
 
 
@@ -483,7 +505,14 @@ class DemoTradeRequest(BaseModel):
 def demo_accounts() -> dict:
     from atlas.application.api import app_state
 
-    accounts = app_state.paper_engine.list_accounts()
+    accounts = []
+    for account in app_state.paper_engine.list_accounts():
+        try:
+            # Refresh the stored snapshot so equity/available balance reflect the
+            # current marks (and short liabilities) instead of a stale order-time row.
+            accounts.append(app_state.paper_engine.refresh_account(account.account_id))
+        except Exception:  # noqa: BLE001 - a read must never fail on one bad row
+            accounts.append(account)
     return {
         "count": len(accounts),
         "accounts": [
@@ -603,7 +632,18 @@ def demo_trade(body: DemoTradeRequest) -> dict:
         stop=levels["stop"],
         max_notional=cash * rec_mod.RISK_HEADROOM,
     )
-    quantity = float(body.quantity) if body.quantity is not None else float(sizing["quantity"])
+    if body.quantity is not None:
+        quantity = float(body.quantity)
+    elif sizing.get("blocked_reason"):
+        return {
+            "executed": False,
+            "reason": str(sizing["blocked_reason"]),
+            "pre_trade": item,
+            "risk": None,
+            "order": None,
+        }
+    else:
+        quantity = float(sizing["quantity"])
     if quantity <= 0:
         return {
             "executed": False,
@@ -639,19 +679,6 @@ def demo_trade(body: DemoTradeRequest) -> dict:
             "risk": risk_payload,
             "order": None,
         }
-
-    if order_side == "sell" and not app_state.paper_engine.allow_short:
-        if app_state.paper_engine.store.get_open_position(body.account_id, symbol) is None:
-            return {
-                "executed": False,
-                "reason": (
-                    "SELL setups are reported but not executable: this paper engine has short "
-                    "selling disabled and the account holds no long to reduce"
-                ),
-                "pre_trade": item,
-                "risk": risk_payload,
-                "order": None,
-            }
 
     stamp = datetime.now(UTC).strftime("%Y%m%d%H%M")
     idempotency_key = f"demo:{body.account_id}:{symbol}:{order_side}:{levels['entry']}:{stamp}"
@@ -713,6 +740,11 @@ def paper_positions(account_id: str) -> dict:
     from atlas.application.api import app_state
     from atlas.paper.models import PositionStatus
 
+    try:
+        app_state.paper_engine.refresh_account(account_id)
+    except Exception:  # noqa: BLE001 - listing positions must still work
+        pass
+
     positions = [
         p
         for p in app_state.paper_engine.store.list_positions(account_id)
@@ -736,6 +768,57 @@ def paper_positions(account_id: str) -> dict:
             }
             for p in positions
         ],
+    }
+
+
+@router.post("/paper/{account_id}/positions/{position_id}/close")
+def close_paper_position(account_id: str, position_id: str) -> dict:
+    """Flatten one open paper position at the current mark.
+
+    Closing routes through the same engine (and therefore the same fills, fees and
+    balance checks) as every other order — nothing is edited in the database.
+    """
+    from atlas.application.api import app_state
+    from atlas.paper.models import PositionStatus
+
+    position = next(
+        (
+            p
+            for p in app_state.paper_engine.store.list_positions(account_id)
+            if p.position_id == position_id and p.status == PositionStatus.OPEN
+        ),
+        None,
+    )
+    if position is None:
+        raise HTTPException(status_code=404, detail=f"open position not found: {position_id}")
+
+    exit_side = "sell" if position.side.value == "buy" else "buy"
+    mark = float(position.current_mark_price or position.average_entry_price)
+    try:
+        order = app_state.paper_engine.submit_order(
+            account_id=account_id,
+            symbol=position.symbol,
+            side=exit_side,
+            order_type="market",
+            quantity=float(position.quantity),
+            idempotency_key=f"close:{account_id}:{position_id}",
+            reference_price=mark,
+            note="close position",
+        )
+    except Exception as exc:  # noqa: BLE001 - surface engine failures verbatim
+        raise HTTPException(status_code=409, detail=f"{type(exc).__name__}: {exc}") from exc
+
+    refreshed = app_state.paper_engine.store.get_account(account_id)
+    return {
+        "closed": order.status.value in {"FILLED", "PARTIALLY_FILLED", "ACCEPTED"},
+        "reason": order.reject_reason or f"order {order.status.value.lower()}",
+        "position_id": position_id,
+        "symbol": position.symbol,
+        "side": exit_side,
+        "quantity": float(position.quantity),
+        "reference_price": mark,
+        "order": _serialize_paper_order(order),
+        "account": _serialize_account(refreshed) if refreshed else None,
     }
 
 

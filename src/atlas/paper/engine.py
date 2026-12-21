@@ -636,15 +636,22 @@ class PaperExecutionEngine:
             (account_id, PositionStatus.OPEN.value),
         ).fetchall()
         unrealized = Decimal("0.00000000")
-        open_position_value = Decimal("0.00000000")
+        long_value = Decimal("0.00000000")
+        short_value = Decimal("0.00000000")
         for r in pos_rows:
             p = self.store._position_from_row(r)
             unrealized += p.unrealized_pnl
+            # Cash already holds the proceeds of an open short, so the short's
+            # current mark is a liability: subtract it to keep equity honest.
+            value = money(p.current_mark_price * p.quantity, name="position_value")
             if p.side == OrderSide.BUY:
-                open_position_value += money(p.current_mark_price * p.quantity, name="position_value")
+                long_value += value
+            else:
+                short_value += value
         unrealized = money(unrealized, name="unrealized_pnl")
-        equity = money(cash + open_position_value, name="total_equity")
-        available = money(cash, name="available_balance")
+        equity = money(cash + long_value - short_value, name="total_equity")
+        # Short exposure is fully margined: the proceeds in cash cannot be reused.
+        available = money(cash - short_value, name="available_balance")
         return AccountState(
             **{**account.__dict__,
                "cash_balance": cash,
@@ -700,6 +707,11 @@ class PaperExecutionEngine:
             account = self._refresh_account_snapshot(account_id, conn)
             self.store.save_account(account, conn=conn)
             return pos
+
+    def refresh_account(self, account_id: str) -> AccountState:
+        """Recompute and persist equity/available balance from the stored marks."""
+        with self.store.transaction() as conn:
+            return self._refresh_account_snapshot(account_id, conn)
 
     def evaluate_stops(
         self,
@@ -956,9 +968,10 @@ class PaperExecutionEngine:
 
             unrealized = sum((p.unrealized_pnl for p in open_positions), Decimal("0.00000000"))
             # Recompute cash from initial + trade/fill effects is complex; instead verify equity identity:
-            # equity should equal cash + value of long open positions.
+            # equity = cash + long market value - short market value (short proceeds sit in cash).
             long_value = sum((p.current_mark_price * p.quantity for p in open_positions if p.side == OrderSide.BUY), Decimal("0.00000000"))
-            expected_equity = money(account.cash_balance + long_value)
+            short_value = sum((p.current_mark_price * p.quantity for p in open_positions if p.side == OrderSide.SELL), Decimal("0.00000000"))
+            expected_equity = money(account.cash_balance + long_value - short_value)
             if money(account.total_equity) != expected_equity:
                 issues.append(
                     f"equity mismatch stored={account.total_equity} expected={expected_equity}"

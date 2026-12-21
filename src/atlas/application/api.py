@@ -110,7 +110,8 @@ class AppState:
         self.ledger_service = LedgerService(self.ledger_store)
 
         self.paper_store = PaperStore(str(DATA_DIR / "paper" / "paper.db"))
-        self.paper_engine = PaperExecutionEngine(self.paper_store)
+        # Short selling enabled: SHORT reads must be executable, not just reported.
+        self.paper_engine = PaperExecutionEngine(self.paper_store, allow_short=True)
 
         self.execution_store = ExecutionStore(str(DATA_DIR / "execution" / "executions.db"))
         self.orchestration_store = OrchestrationStore(str(DATA_DIR / "orchestration" / "orchestration.db"))
@@ -175,6 +176,27 @@ class AppState:
             storage_dir=str(EVIDENCE_DIR),
         )
 
+    def ensure_bootstrap_accounts(self) -> None:
+        """Create the paper accounts the UI and analytics endpoints address.
+
+        ``/elite/paper/default/performance`` and the Trade Ideas / Track Record
+        pages all target fixed account ids; without these rows the first request
+        after a fresh install returns 404.
+        """
+        for account_id, name in (("demo", "Demo Trading"), ("default", "Default Paper")):
+            if self.paper_store.get_account(account_id) is not None:
+                continue
+            self.paper_engine.create_account(
+                account_id=account_id,
+                name=name,
+                initial_capital=10_000.0,
+                metadata={
+                    "demo": account_id == "demo",
+                    "bootstrap": True,
+                    "paper_only": True,
+                },
+            )
+
 
 app_state = AppState()
 
@@ -194,6 +216,7 @@ from contextlib import asynccontextmanager
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
+    app_state.ensure_bootstrap_accounts()
     await analysis_scheduler.start()
     try:
         yield
