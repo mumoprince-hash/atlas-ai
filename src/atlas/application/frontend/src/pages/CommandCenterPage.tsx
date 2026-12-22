@@ -50,7 +50,10 @@ export function CommandCenterPage() {
     try {
       const accs = await api.listAccounts();
       setAccounts(accs);
-      const primary = accs.find((a) => a.status === "ACTIVE") ?? accs[0];
+      // The demo account is the one every other page trades against, so the
+      // operational panels follow it instead of whichever account happens to be
+      // first in the list.
+      const primary = accs.find((a) => a.account_id === "demo") ?? accs.find((a) => a.status === "ACTIVE") ?? accs[0];
       if (primary) {
         const [pos, execs, risk, ev] = await Promise.all([
           api.listPositions(primary.account_id).catch(() => [] as PositionSummary[]),
@@ -90,6 +93,14 @@ export function CommandCenterPage() {
   }, [accounts]);
 
   const dataUnavailable = !apiReachable && !isLoading;
+
+  // Label the positions panel with the account it is actually showing, so the
+  // dashboard cannot claim "0 open" while a different account holds positions.
+  const primaryAccountId = (
+    accounts.find((a) => a.account_id === "demo") ??
+    accounts.find((a) => a.status === "ACTIVE") ??
+    accounts[0]
+  )?.account_id;
 
   const riskBars = useMemo(() => {
     if (!riskReport) return [];
@@ -399,7 +410,9 @@ export function CommandCenterPage() {
             <div>
               <div className="mb-3 flex items-center justify-between">
                 <span className="text-xs font-semibold uppercase tracking-[0.12em] text-muted-foreground">Open Positions</span>
-                <span className="text-xs text-muted-foreground">{positions.length} open</span>
+                <span className="text-xs text-muted-foreground">
+                  {positions.length} open{primaryAccountId ? ` · ${primaryAccountId}` : ""}
+                </span>
               </div>
               {positions.length === 0 ? (
                 <div className="rounded-xl border border-dashed border-white/[0.08] bg-white/[0.01] px-4 py-6 text-center text-sm text-muted-foreground">No open positions.</div>
