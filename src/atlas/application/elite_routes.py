@@ -17,6 +17,7 @@ from __future__ import annotations
 import csv
 import io
 import json
+import os
 import queue
 import threading
 from datetime import UTC, datetime
@@ -634,9 +635,81 @@ class DemoTradeRequest(BaseModel):
     risk_pct: float | None = None
 
 
+def _live_marks(symbols: list[str]) -> dict[str, float]:
+    """Latest close per symbol from the same feeds the recommendation engine uses.
+
+    Best effort only: a marking failure must never break a read endpoint. Disabled
+    under pytest and by ``ATLAS_LIVE_MARKS=0`` so the suite stays offline.
+    """
+    if not symbols:
+        return {}
+    if os.environ.get("PYTEST_CURRENT_TEST") or os.environ.get("ATLAS_LIVE_MARKS", "1") != "1":
+        return {}
+    try:
+        from atlas.markets import recommendations as rec_mod
+
+        candles, _skipped = rec_mod.candles_by_symbol(symbols)
+        return {symbol: float(series[-1].close) for symbol, series in candles.items() if series}
+    except Exception:  # noqa: BLE001 - stale marks beat a failed request
+        return {}
+
+
+def mark_open_positions(account_ids: list[str] | None = None) -> int:
+    """Mark open positions to the latest close, then refresh each account snapshot.
+
+    ``refresh_account`` only recomputes equity from whatever marks are already
+    stored, so without this a position opened days ago keeps a $0.00 P&L and the
+    dashboard reports a flat book while the market has moved.
+    """
+    from atlas.application.api import app_state
+    from atlas.paper.models import PositionStatus
+
+    try:
+        if account_ids is None:
+            account_ids = [a.account_id for a in app_state.paper_engine.list_accounts()]
+    except Exception:  # noqa: BLE001
+        return 0
+
+    open_symbols: dict[str, list[str]] = {}
+    wanted: set[str] = set()
+    for account_id in account_ids:
+        try:
+            rows = [
+                p
+                for p in app_state.paper_engine.store.list_positions(account_id)
+                if p.status == PositionStatus.OPEN
+            ]
+        except Exception:  # noqa: BLE001
+            continue
+        if rows:
+            open_symbols[account_id] = [p.symbol for p in rows]
+            wanted.update(p.symbol for p in rows)
+
+    marks = _live_marks(sorted(wanted))
+    if not marks:
+        return 0
+
+    marked = 0
+    for account_id, symbols in open_symbols.items():
+        for symbol in symbols:
+            price = marks.get(symbol)
+            if price is None:
+                continue
+            try:
+                if app_state.paper_engine.mark_position(account_id, symbol, price) is not None:
+                    marked += 1
+            except Exception:  # noqa: BLE001 - one bad symbol must not stop the sweep
+                continue
+    return marked
+
+
 @router.get("/demo/account")
 def demo_accounts() -> dict:
     from atlas.application.api import app_state
+
+    # Price the book before snapshotting it, otherwise an opened-days-ago position
+    # still reports a $0.00 P&L while the market has moved against it.
+    mark_open_positions()
 
     accounts = []
     for account in app_state.paper_engine.list_accounts():
@@ -903,6 +976,9 @@ def demo_trade(body: DemoTradeRequest) -> dict:
 def paper_positions(account_id: str) -> dict:
     from atlas.application.api import app_state
     from atlas.paper.models import PositionStatus
+
+    # Mark to the latest close first: refresh_account only reprices from stored marks.
+    mark_open_positions([account_id])
 
     try:
         app_state.paper_engine.refresh_account(account_id)
