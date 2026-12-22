@@ -10,9 +10,14 @@ Design rules
 ------------
 - **Real data only.** Instruments without a configured provider are reported in
   ``skipped`` together with the reason. Nothing is synthesized or interpolated.
+- **Learned, not hand-weighted.** :func:`score_at` exposes the 13 indicator
+  votes; the direction comes from a ridge logistic model fitted on those votes
+  by :mod:`atlas.markets.model`. The model only trades when its probability is
+  outside the abstain band, which is what the walk-forward numbers measure.
 - **Causal scoring.** :func:`score_at` only reads indicator values at or before
-  the evaluation index, so the identical code path can be replayed over history
-  (:func:`walk_forward`) to self-vet accuracy in percentages.
+  the evaluation index, and :func:`walk_forward` retrains strictly on outcomes
+  that resolved before each decision, so the percentage in ``self_vet`` is an
+  out-of-sample number, not a backtest of a curve fit to the whole history.
 - **Read-only.** This module never submits orders. Execution stays behind the
   paper engine and the authoritative RiskGate.
 
@@ -33,17 +38,26 @@ import time
 from collections.abc import Callable, Sequence
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from atlas.intelligence.elite_indicators import compute_indicator
+from atlas.markets.model import FEATURES, LogisticModel, fit_logistic
 from atlas.markets.registry import INSTRUMENTS
 from atlas.models import Candle
+from atlas.timeframes import duration_seconds
 
 CandleGetter = Callable[[str, str, int], list[Candle]]
 
-BARS = 220
+BARS = 320
 MIN_CANDLES = 60
+# Direction comes from a probability, so the live threshold is a probability
+# edge: p >= 0.55 is long, p <= 0.45 is short, everything between is an explicit
+# no-trade. `score` is (p - 0.5) * 2, which keeps the old [-1, 1] contract.
+LONG_PROB = 0.55
+SHORT_PROB = 0.45
+# Fallback stance (cold start, or a series with nothing to learn): the legacy
+# weighted vote only acts beyond this magnitude.
 ACTION_THRESHOLD = 0.30
 SCAN_TTL_SECONDS = 120.0
 MAX_WORKERS = 8
@@ -55,6 +69,16 @@ RISK_HEADROOM = 0.995
 # Anything smaller than this fraction of equity is dust, not a position: report it
 # as blocked instead of proposing an untradeable quantity.
 MIN_NOTIONAL_FRACTION = 0.001
+# Walk-forward needs enough resolved history to fit; below this the model
+# abstains instead of pretending to have an edge.
+MODEL_MIN_ROWS = 300
+# A class-specific model is only trusted with this many rows: with fewer it
+# would memorise a handful of symbols instead of learning the class.
+CLASS_MODEL_MIN_ROWS = 1000
+# Older rows are down-weighted so the fit follows the current regime.
+RECENCY_HALF_LIFE_DAYS = 60.0
+# Retraining cadence during the walk-forward replay (rows per fold).
+REFIT_STRIDE = 40
 
 
 # ---------------------------------------------------------------------------
@@ -418,6 +442,7 @@ class Score:
     components: dict[str, float]
     close: float
     atr: float | None
+    probability: float | None = None
 
 
 def _components(bundle: dict[str, Any], i: int) -> list[tuple[str, float, float, str | None]]:
@@ -586,21 +611,57 @@ def _components(bundle: dict[str, Any], i: int) -> list[tuple[str, float, float,
     return out
 
 
-def score_at(bundle: dict[str, Any], index: int) -> Score:
-    """Score a single bar. Only reads values at or before ``index`` (causal)."""
+def _feature_vector(bundle: dict[str, Any], i: int) -> list[float] | None:
+    """Fixed-order feature vector for the fitted model (missing votes = 0 = neutral)."""
+    components = _components(bundle, i)
+    if not components:
+        return None
+    values = {name: value for name, _, value, _ in components}
+    return [values.get(name, 0.0) for name in FEATURES]
+
+
+def score_at(bundle: dict[str, Any], index: int, model: LogisticModel | None = None) -> Score:
+    """Score a single bar. Only reads values at or before ``index`` (causal).
+
+    With a fitted ``model`` the direction is the model's probability of an up
+    move over the horizon; without one it falls back to the transparent
+    hand-weighted vote (used by the unit tests and as a cold-start stance).
+    """
     components = _components(bundle, index)
+    close = bundle["closes"][index]
+    atr = _last_value(bundle["atr"], index)
+    reasons = [r for _, _, v, r in components if r and abs(v) >= 0.5]
+
+    if model is not None:
+        features = _feature_vector(bundle, index)
+        probability = model.probability(features) if features is not None else 0.5
+        score = _clamp((probability - 0.5) * 2.0)
+        if probability >= LONG_PROB:
+            side = "long"
+        elif probability <= SHORT_PROB:
+            side = "short"
+        else:
+            side = "no_trade"
+        return Score(
+            score=round(score, 4),
+            confidence=round(abs(score), 4),
+            side=side,
+            reasons=reasons,
+            components={name: round(value, 4) for name, _, value, _ in components},
+            close=float(close),
+            atr=float(atr) if atr is not None else None,
+            probability=round(probability, 4),
+        )
+
     total_weight = sum(w for _, w, _, _ in components)
     raw = sum(w * v for _, w, v, _ in components) / total_weight if total_weight else 0.0
     score = _clamp(raw)
-    close = bundle["closes"][index]
-    atr = _last_value(bundle["atr"], index)
     if score >= ACTION_THRESHOLD:
         side = "long"
     elif score <= -ACTION_THRESHOLD:
         side = "short"
     else:
         side = "no_trade"
-    reasons = [r for _, _, v, r in components if r and abs(v) >= 0.5]
     return Score(
         score=round(score, 4),
         confidence=round(abs(score), 4),
@@ -609,14 +670,15 @@ def score_at(bundle: dict[str, Any], index: int) -> Score:
         components={name: round(value, 4) for name, _, value, _ in components},
         close=float(close),
         atr=float(atr) if atr is not None else None,
+        probability=None,
     )
 
 
-def score_series(candles: Sequence[Candle]) -> Score:
+def score_series(candles: Sequence[Candle], model: LogisticModel | None = None) -> Score:
     """Score the most recent bar of ``candles``."""
     if not candles:
         raise ValueError("no candles to score")
-    return score_at(_bundle(candles), len(candles) - 1)
+    return score_at(_bundle(candles), len(candles) - 1, model)
 
 
 # ---------------------------------------------------------------------------
@@ -712,12 +774,16 @@ def size_position(
 # ---------------------------------------------------------------------------
 # Analysis
 # ---------------------------------------------------------------------------
-def _analyze(market: Market, candles: Sequence[Candle]) -> dict[str, Any]:
+def _analyze(
+    market: Market,
+    candles: Sequence[Candle],
+    model: LogisticModel | None = None,
+) -> dict[str, Any]:
     if len(candles) < MIN_CANDLES:
         raise ValueError(f"only {len(candles)} candles (need {MIN_CANDLES})")
     bundle = _bundle(candles)
     index = len(candles) - 1
-    score = score_at(bundle, index)
+    score = score_at(bundle, index, model)
     levels = build_levels(score.close, score.atr, score.side)
     if score.side != "no_trade" and levels is None:
         raise ValueError("cannot build ATR-based stop/target for this series")
@@ -734,6 +800,7 @@ def _analyze(market: Market, candles: Sequence[Candle]) -> dict[str, Any]:
         "score": score.score,
         "confidence": score.confidence,
         "confidence_pct": round(score.confidence * 100.0, 2),
+        "probability": score.probability,
         "last_price": score.close,
         "atr": score.atr,
         "change_pct": round(change_pct, 4) if change_pct is not None else None,
@@ -748,6 +815,120 @@ def _analyze(market: Market, candles: Sequence[Candle]) -> dict[str, Any]:
     }
 
 
+# ---------------------------------------------------------------------------
+# Fitted direction model (pooled across instruments)
+# ---------------------------------------------------------------------------
+def _dataset(
+    bundle: dict[str, Any],
+    candles: Sequence[Candle],
+    market: Market,
+) -> list[dict[str, Any]]:
+    """Every labelled row in one series: features at ``i``, outcome over the horizon."""
+    horizon = market.horizon_bars
+    closes: list[float] = bundle["closes"]
+    n = len(closes)
+    rows: list[dict[str, Any]] = []
+    for i in range(MIN_CANDLES - 1, n - horizon):
+        features = _feature_vector(bundle, i)
+        if features is None:
+            continue
+        entry = closes[i]
+        exit_price = closes[i + horizon]
+        if entry <= 0:
+            continue
+        # Keep the transparent vote alongside the features so the replay still
+        # has an honest stance when the fit has nothing to learn from.
+        legacy = score_at(bundle, i)
+        rows.append(
+            {
+                "timestamp": candles[i].timestamp,
+                "features": features,
+                "label": 1 if exit_price > entry else 0,
+                "entry": entry,
+                "exit": exit_price,
+                "legacy_side": legacy.side,
+                "legacy_confidence": legacy.confidence,
+            }
+        )
+    return rows
+
+
+@dataclass(frozen=True)
+class DirectionModels:
+    """One pooled model plus per-asset-class models where enough rows exist.
+
+    Crypto, FX and equities do not share dynamics; a class model fits that
+    class when it has enough rows to be trustworthy, and the pooled model covers
+    everything else so a two-instrument class never gets its own memorised fit.
+    """
+
+    pooled: LogisticModel | None
+    per_class: dict[str, LogisticModel]
+
+    def for_class(self, asset_class: str) -> LogisticModel | None:
+        return self.per_class.get(asset_class) or self.pooled
+
+    @property
+    def fitted(self) -> bool:
+        return self.pooled is not None or bool(self.per_class)
+
+
+def _fit_models_from_rows(rows: Sequence[dict[str, Any]], cutoff: datetime) -> DirectionModels:
+    """Fit pooled + per-class direction models from labelled rows.
+
+    ``cutoff`` is the decision time being predicted: rows are weighted by how
+    recent they are relative to it (half-life :data:`RECENCY_HALF_LIFE_DAYS`).
+    """
+    if len(rows) < MODEL_MIN_ROWS:
+        return DirectionModels(None, {})
+
+    weights = [
+        0.5
+        ** (
+            max(0.0, (cutoff - row["timestamp"]).total_seconds())
+            / 86_400.0
+            / RECENCY_HALF_LIFE_DAYS
+        )
+        for row in rows
+    ]
+    pooled = fit_logistic(
+        [row["features"] for row in rows],
+        [row["label"] for row in rows],
+        weights=weights,
+    )
+
+    per_class: dict[str, LogisticModel] = {}
+    for asset_class in {row["asset_class"] for row in rows}:
+        indices = [i for i, row in enumerate(rows) if row["asset_class"] == asset_class]
+        if len(indices) < CLASS_MODEL_MIN_ROWS:
+            continue
+        model = fit_logistic(
+            [rows[i]["features"] for i in indices],
+            [rows[i]["label"] for i in indices],
+            weights=[weights[i] for i in indices],
+        )
+        if model is not None:
+            per_class[asset_class] = model
+    return DirectionModels(pooled, per_class)
+
+
+def _fit_models(by_symbol: dict[str, list[Candle]]) -> DirectionModels:
+    """Fit the direction models on the latest history of every instrument."""
+    rows: list[dict[str, Any]] = []
+    for market in UNIVERSE:
+        candles = by_symbol.get(market.symbol)
+        if not candles or len(candles) < MIN_CANDLES + market.horizon_bars + 1:
+            continue
+        try:
+            series = _dataset(_bundle(candles), candles, market)
+        except Exception:  # noqa: BLE001 - one bad series must not kill the scan
+            continue
+        for row in series:
+            row["asset_class"] = market.asset_class
+        rows.extend(series)
+    return _fit_models_from_rows(rows, datetime.now(UTC))
+
+
 def scan_markets(
     *,
     refresh: bool = False,
@@ -755,6 +936,7 @@ def scan_markets(
 ) -> dict[str, Any]:
     """Score every instrument in the universe. Never raises for a dead provider."""
     by_symbol, failures = _load_candles(refresh=refresh, candle_getter=candle_getter)
+    models = _fit_models(by_symbol)
     items: list[dict] = []
     skipped: list[dict] = list(failures)
     for market in UNIVERSE:
@@ -762,7 +944,7 @@ def scan_markets(
         if not candles:
             continue
         try:
-            items.append(_analyze(market, candles))
+            items.append(_analyze(market, candles, models.for_class(market.asset_class)))
         except Exception as exc:  # noqa: BLE001 - per-instrument failure is data
             skipped.append(
                 {
@@ -778,9 +960,28 @@ def scan_markets(
         "live": candle_getter is None,
         "universe_size": len(UNIVERSE),
         "scanned": len(items),
+        "model": _model_summary(models),
         "items": items,
         "skipped": sorted(skipped, key=lambda s: s["symbol"]),
         "providers": sorted({m.provider for m in UNIVERSE}),
+    }
+
+
+def _model_summary(models: DirectionModels) -> dict[str, Any]:
+    pooled = models.pooled
+    return {
+        "fitted": models.fitted,
+        "family": "ridge-logistic (per asset class when enough rows)" if models.fitted else None,
+        "reason": None if models.fitted else "not enough resolved history to fit the direction model",
+        "samples": pooled.samples if pooled else 0,
+        "positives": pooled.positives if pooled else 0,
+        "coefficients": pooled.coefficients if pooled else None,
+        "per_class_models": {
+            asset_class: {"samples": model.samples, "positives": model.positives}
+            for asset_class, model in sorted(models.per_class.items())
+        },
+        "long_probability": LONG_PROB,
+        "short_probability": SHORT_PROB,
     }
 
 
@@ -825,6 +1026,7 @@ def recommend(
         "live": scan["live"],
         "universe_size": scan["universe_size"],
         "scanned": scan["scanned"],
+        "model": scan["model"],
         "count": len(out),
         "actionable_count": sum(1 for i in scan["items"] if i["actionable"]),
         "providers": scan["providers"],
@@ -853,6 +1055,7 @@ def walk_forward(
     candles: Sequence[Candle],
     *,
     samples: int = 40,
+    model: LogisticModel | None = None,
 ) -> dict[str, Any]:
     """Replay the scoring model bar-by-bar and grade every call against what followed.
 
@@ -888,7 +1091,7 @@ def walk_forward(
 
     rows: list[dict] = []
     for i in range(start_index, last_index + 1):
-        score = score_at(bundle, i)
+        score = score_at(bundle, i, model)
         if score.side == "no_trade":
             continue
         entry = closes[i]
@@ -937,30 +1140,117 @@ def walk_forward(
     return base
 
 
+def _walk_forward_graded(
+    by_symbol: dict[str, list[Candle]],
+    *,
+    samples: int,
+) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+    """Out-of-sample walk-forward over the whole universe.
+
+    For every graded bar the direction model is refitted only on rows whose
+    horizon had already resolved *before* that bar's timestamp. Nothing from the
+    graded window can therefore reach the weights that grade it.
+    """
+    pooled: list[dict[str, Any]] = []
+    datasets: dict[str, list[dict[str, Any]]] = {}
+    for market in UNIVERSE:
+        candles = by_symbol.get(market.symbol)
+        if not candles or len(candles) < MIN_CANDLES + market.horizon_bars + 1:
+            continue
+        try:
+            rows = _dataset(_bundle(candles), candles, market)
+        except Exception:  # noqa: BLE001 - one bad series must not kill the audit
+            continue
+        if not rows:
+            continue
+        horizon_seconds = duration_seconds(market.timeframe) * market.horizon_bars
+        for row in rows:
+            row["resolved_at"] = row["timestamp"] + timedelta(seconds=horizon_seconds)
+            row["symbol"] = market.symbol
+            row["asset_class"] = market.asset_class
+        datasets[market.symbol] = rows
+        pooled.extend(rows)
+
+    test_points: list[dict[str, Any]] = []
+    for rows in datasets.values():
+        test_points.extend(rows[-samples:])
+    test_points.sort(key=lambda row: row["timestamp"])
+
+    graded: list[dict[str, Any]] = []
+    folds = 0
+    fallback_rows = 0
+    last_book = DirectionModels(None, {})
+    pooled.sort(key=lambda row: row["resolved_at"])
+
+    for start in range(0, len(test_points), REFIT_STRIDE):
+        chunk = test_points[start : start + REFIT_STRIDE]
+        cutoff = chunk[0]["timestamp"]
+        train = [row for row in pooled if row["resolved_at"] <= cutoff]
+        last_book = _fit_models_from_rows(train, cutoff)
+        if last_book.fitted:
+            folds += 1
+        for row in chunk:
+            model = last_book.for_class(row["asset_class"])
+            if model is not None:
+                probability = model.probability(row["features"])
+                if probability >= LONG_PROB:
+                    side = "long"
+                elif probability <= SHORT_PROB:
+                    side = "short"
+                else:
+                    continue
+                confidence = abs(probability - 0.5) * 2.0
+            else:
+                # Cold start: no fittable labels yet, so use the transparent vote.
+                side = row["legacy_side"]
+                if side == "no_trade":
+                    continue
+                confidence = row["legacy_confidence"]
+                probability = 0.5 + (confidence / 2.0) * (1.0 if side == "long" else -1.0)
+                fallback_rows += 1
+            correct = (row["label"] == 1) if side == "long" else (row["label"] == 0)
+            move = (row["exit"] - row["entry"]) / row["entry"]
+            trade_return = move if side == "long" else -move
+            graded.append(
+                {
+                    "symbol": row["symbol"],
+                    "asset_class": row["asset_class"],
+                    "evaluated_at": row["timestamp"].isoformat(),
+                    "side": side,
+                    "probability": round(probability, 4),
+                    "confidence": round(confidence, 4),
+                    "entry": row["entry"],
+                    "exit": row["exit"],
+                    "return_pct": round(trade_return * 100.0, 4),
+                    "correct": correct,
+                }
+            )
+
+    pooled_model = last_book.pooled
+    meta = {
+        "family": "ridge-logistic" if folds else "legacy-vote (not enough labels to fit)",
+        "walk_forward_folds": folds,
+        "fallback_rows": fallback_rows,
+        "training_rows_last_fit": pooled_model.samples if pooled_model is not None else 0,
+        "coefficients": pooled_model.coefficients if pooled_model is not None else None,
+        "per_class_models": sorted(last_book.per_class),
+    }
+    return graded, meta
+
+
 def self_vet(
     *,
     samples: int = 40,
     refresh: bool = False,
     candle_getter: CandleGetter | None = None,
 ) -> dict[str, Any]:
-    """Walk-forward accuracy for the whole universe, aggregated in percentages."""
-    by_symbol, failures = _load_candles(refresh=refresh, candle_getter=candle_getter)
-    per_instrument: list[dict] = []
-    for market in UNIVERSE:
-        candles = by_symbol.get(market.symbol)
-        if not candles:
-            continue
-        per_instrument.append(walk_forward(market, candles, samples=samples))
+    """Walk-forward accuracy for the whole universe, aggregated in percentages.
 
-    graded = [r for r in per_instrument if r["samples"] > 0]
-    total = sum(r["samples"] for r in graded)
-    correct = sum(r["correct"] for r in graded)
-    returns = [row["return_pct"] for r in graded for row in r["rows"]]
-    high: list[dict] = []
-    mid: list[dict] = []
-    for r in graded:
-        for row in r["rows"]:
-            (high if row["confidence"] >= 0.5 else mid).append(row)
+    Reports the honest number even when it sits at or below chance: the point of
+    this endpoint is to know, not to look good.
+    """
+    by_symbol, failures = _load_candles(refresh=refresh, candle_getter=candle_getter)
+    graded_rows, meta = _walk_forward_graded(by_symbol, samples=samples)
 
     def band(rows: list[dict]) -> dict[str, Any]:
         if not rows:
@@ -973,27 +1263,51 @@ def self_vet(
             "avg_return_pct": round(sum(r["return_pct"] for r in rows) / len(rows), 4),
         }
 
+    total = len(graded_rows)
+    correct = sum(1 for r in graded_rows if r["correct"])
+    returns = [r["return_pct"] for r in graded_rows]
+
+    by_symbol_rows: dict[str, list[dict]] = {}
+    for row in graded_rows:
+        by_symbol_rows.setdefault(row["symbol"], []).append(row)
+
+    high = [r for r in graded_rows if r["confidence"] >= 0.20]
+    mid = [r for r in graded_rows if r["confidence"] < 0.20]
     high_band = band(high)
     mid_band = band(mid)
     edge = None
     if high_band["accuracy_pct"] is not None and mid_band["accuracy_pct"] is not None:
         edge = round(high_band["accuracy_pct"] - mid_band["accuracy_pct"], 2)
 
+    long_rows = [r for r in graded_rows if r["side"] == "long"]
+    short_rows = [r for r in graded_rows if r["side"] == "short"]
+
     return {
         "generated_at": datetime.now(UTC).isoformat(),
         "window_bars": samples,
         "universe_size": len(UNIVERSE),
-        "evaluated_instruments": len(graded),
+        "evaluated_instruments": len(by_symbol_rows),
+        "model": {
+            **meta,
+            "long_probability": LONG_PROB,
+            "short_probability": SHORT_PROB,
+            "abstain_band": f"{SHORT_PROB:.2f} - {LONG_PROB:.2f}",
+        },
         "overall": {
             "samples": total,
             "correct": correct,
             "wrong": total - correct,
             "accuracy_pct": round(correct / total * 100.0, 2) if total else None,
             "avg_return_pct": round(sum(returns) / len(returns), 4) if returns else None,
+            "beats_chance": (round(correct / total * 100.0, 2) > 50.0) if total else None,
         },
+        "by_side": [
+            {"band": "long", **band(long_rows)},
+            {"band": "short", **band(short_rows)},
+        ],
         "by_confidence": [
-            {"band": "high (>= 0.50)", **high_band},
-            {"band": "medium (0.30 - 0.50)", **mid_band},
+            {"band": "high (>= 0.20)", **high_band},
+            {"band": "medium (< 0.20)", **mid_band},
             {
                 "band": "high-vs-medium edge",
                 "samples": None,
@@ -1004,16 +1318,32 @@ def self_vet(
         ],
         "by_instrument": [
             {
-                "symbol": r["symbol"],
-                "asset_class": r["asset_class"],
-                "samples": r["samples"],
-                "correct": r["correct"],
-                "accuracy_pct": r["accuracy_pct"],
-                "avg_return_pct": r["avg_return_pct"],
-                "long": r["long"],
-                "short": r["short"],
+                "symbol": symbol,
+                "asset_class": rows[0]["asset_class"],
+                "samples": len(rows),
+                "correct": sum(1 for r in rows if r["correct"]),
+                "accuracy_pct": round(sum(1 for r in rows if r["correct"]) / len(rows) * 100.0, 2),
+                "avg_return_pct": round(sum(r["return_pct"] for r in rows) / len(rows), 4),
+                "long": {
+                    "samples": len([r for r in rows if r["side"] == "long"]),
+                    "correct": sum(
+                        1 for r in rows if r["side"] == "long" and r["correct"]
+                    ),
+                },
+                "short": {
+                    "samples": len([r for r in rows if r["side"] == "short"]),
+                    "correct": sum(
+                        1 for r in rows if r["side"] == "short" and r["correct"]
+                    ),
+                },
             }
-            for r in sorted(graded, key=lambda r: (-(r["accuracy_pct"] or 0.0), r["symbol"]))
+            for symbol, rows in sorted(
+                by_symbol_rows.items(),
+                key=lambda item: (
+                    -sum(1 for r in item[1] if r["correct"]) / len(item[1]),
+                    item[0],
+                ),
+            )
         ],
         "skipped": sorted(failures + _uncovered_reasons(), key=lambda s: s["symbol"]),
     }

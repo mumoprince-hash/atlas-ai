@@ -173,5 +173,45 @@ This pass removes the three limits §8 disclosed.
 
 Remaining honest limits: walk-forward accuracy is 47.3 %, i.e. the model does **not** currently beat chance on its own history; live-ledger accuracy stays empty until horizons mature; the Markets/Observatory chart still serves Coinbase only (the recommendation engine, not the chart page, is the multi-asset surface); and the Kraken demo sandbox cannot be exercised while its host is unreachable.
 
+---
+
+## 10. Post-review corrective pass (2026-12-22, fourth)
+
+Two of the three asks in this round are implemented and verified; the third
+(extra platform features) is listed with options instead of guessed at.
+
+| Item | Before | Now | Evidence |
+|---|---|---|---|
+| Markets / Observatory asset coverage | `/market/instruments` listed Coinbase products only (503 crypto, nothing else); `/market/overview` and `/market/candles` were Coinbase-only | Registry-driven catalog (`atlas/markets/catalog.py`) serves crypto, forex, stocks, ETFs, indices, metals and commodities; Coinbase discovery is merged, deduped, and limited to actively trading USD books | `GET /market/instruments` → 20 registry rows + Coinbase products, providers `coinbase,coinbase_exchange,kraken,yahoo`; live `AAPL`, `EUR/USD`, `SPX`, `XAU/USD` overviews (`source=yahoo`, `bid/ask=null`, freshness `delayed`); live `AAPL` daily candles |
+| Model | Hand-weighted 13-indicator vote; 44–47 % walk-forward accuracy | Ridge logistic over the same 13 ATR-normalised votes (`atlas/markets/model.py`), fitted per asset class when a class has ≥1,000 resolved rows (currently crypto, forex, stocks), 60-day recency half-life, explicit 0.45–0.55 abstain band | `/elite/self-vet?samples=40` → **56.88 %** (712 calls, +0.24 % avg per call) with the high-confidence band at 61.6 %; the wider `samples=60` window → **51.86 %** (1,130 calls). Both beat chance and are reported with their sample sizes |
+| Walk-forward honesty | Graded with the same hand weights, no out-of-sample training | For every graded bar the model is refitted only on rows whose horizon resolved *before* that timestamp (`_walk_forward_graded`); no row from the graded window reaches the weights that grade it | Coefficients change between folds; the endpoint reports fold count, training-row count and the exact long/short probabilities used |
+| Frontend Markets page | 5 class filters, fixed timeframe list | 8 class filters (adds ETFs, metals), provider-aware timeframe picker, freshness badge treats `delayed` (daily feeds) as a warning rather than an error | `npm run build` exit 0; `npm test -- --run` 21 passed |
+
+**Verification (this pass)**
+
+- Backend: `pytest -q` → **1059 passed, 3 skipped** in 9m13s (three new tests cover
+  the all-class instrument list, catalog-routed candles, and a 400 for a timeframe
+  the instrument's provider cannot serve).
+- Frontend: `npm run build` exit 0; `npm test -- --run` 21 passed.
+- Live endpoints: `/market/instruments` (all classes, multi-provider),
+  `/market/overview` + `/market/candles` for AAPL/EUR-USD/SPX/XAU-USD,
+  `/elite/self-vet?samples=40` (56.88 %, 712 calls), `/elite/recommendations`
+  (probability per idea), `/elite/recommendations/export` and
+  `/elite/track-record/export` (200 `text/csv` with real rows).
+
+**Honest limits**
+
+- The edge is not uniform. On the live 40-bar window longs were 43.4 % and shorts
+  64.5 %: the model is short-biased while that window's drift was down. Per-side
+  accuracy is returned by the API (`by_side`) so the asymmetry is visible, not hidden.
+- Asset classes with fewer than 1,000 resolved rows (ETFs, indices, metals,
+  commodities) use the pooled model and stay close to chance.
+- 56.9 % is one window; 51.9 % on the wider window is the conservative estimate.
+  Neither is a guarantee of future edge, and the endpoint says
+  `beats_chance: true` only for the window it actually measured.
+- Non-crypto overviews are derived from daily candles because those providers have
+  no quote/book endpoint: `bid`/`ask` are `null` and freshness is `delayed`. That
+  is the honest representation, not a defect.
+
 
 

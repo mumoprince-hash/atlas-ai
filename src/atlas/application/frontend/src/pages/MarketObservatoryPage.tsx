@@ -17,14 +17,31 @@ const COMPARE_PALETTE = ["#3b82f6", "#f59e0b", "#10b981", "#ef4444", "#a855f7", 
 
 const SUPPORTED_TIMEFRAMES = ["1m", "5m", "15m", "1h", "6h", "1d"] as const;
 
+// Each provider publishes a different set of intervals. Offering 6h on a daily
+// feed just produces a 400, so the picker follows the instrument's provider.
+const TIMEFRAMES_BY_PROVIDER: Record<string, string[]> = {
+  coinbase: ["1m", "5m", "15m", "1h", "6h", "1d"],
+  yahoo: ["5m", "15m", "1h", "1d", "1w"],
+  frankfurter: ["1d"],
+};
+
 const MARKET_CLASSES: { id: string; label: string }[] = [
   { id: "all", label: "All markets" },
   { id: "forex", label: "Forex" },
   { id: "crypto", label: "Crypto" },
   { id: "stocks", label: "Stocks" },
-  { id: "commodities", label: "Commodities" },
+  { id: "etf", label: "ETFs" },
   { id: "indices", label: "Indices" },
+  { id: "metals", label: "Metals" },
+  { id: "commodities", label: "Commodities" },
 ];
+
+const providerKeyFor = (inst?: InstrumentSummary | null): string => {
+  const exchange = (inst?.exchange || "").toLowerCase();
+  if (exchange.startsWith("coinbase")) return "coinbase";
+  if (exchange in TIMEFRAMES_BY_PROVIDER) return exchange;
+  return "";
+};
 
 type Prediction = {
   prediction_id: string;
@@ -259,6 +276,19 @@ export function MarketObservatoryPage() {
 
   const selectedInst = instruments.find((i) => i.canonical_id === selectedInstrument);
 
+  const availableTimeframes = useMemo(() => {
+    const key = providerKeyFor(selectedInst);
+    return TIMEFRAMES_BY_PROVIDER[key] ?? [...SUPPORTED_TIMEFRAMES];
+  }, [selectedInst]);
+
+  // Switching from a crypto 6h chart to a daily equity must not keep an
+  // interval the new provider cannot serve.
+  useEffect(() => {
+    if (!availableTimeframes.includes(timeframe)) {
+      setTimeframe(availableTimeframes.includes("1d") ? "1d" : availableTimeframes[0]);
+    }
+  }, [availableTimeframes, timeframe]);
+
   const latestPredictionForInstrument = useMemo(() => {
     if (!selectedInst || predictions.length === 0) return null;
     const sym = selectedInst.symbol.toUpperCase();
@@ -354,7 +384,7 @@ export function MarketObservatoryPage() {
                   onChange={(e) => setTimeframe(e.target.value)}
                   className="flex h-9 w-32 rounded-xl border border-white/[0.08] bg-[#0f1623] px-2 py-1.5 text-xs text-foreground outline-none transition focus:border-electric-blue/40"
                 >
-                  {SUPPORTED_TIMEFRAMES.map((tf) => (<option key={tf} value={tf}>{tf}</option>))}
+                  {availableTimeframes.map((tf) => (<option key={tf} value={tf}>{tf}</option>))}
                 </select>
                 <Badge variant={selectedInst?.status === "ACTIVE" ? "success" : "default"}>{selectedInst?.status || "unknown"}</Badge>
               </div>
@@ -404,9 +434,9 @@ export function MarketObservatoryPage() {
                   className="flex h-10 w-full rounded-xl border border-white/[0.08] bg-[#0f1623] pl-9 pr-3 text-sm text-foreground outline-none transition focus:border-electric-blue/40"
                 >
                   <option value="">Select instrument...</option>
-                  {filteredInstruments.map((inst) => (
+                  {filteredInstruments.slice(0, 80).map((inst) => (
                     <option key={inst.canonical_id} value={inst.canonical_id}>
-                      {inst.symbol} ({inst.provider_ids?.coinbase || inst.canonical_id})
+                      {inst.symbol} · {inst.asset_class} · {inst.exchange}
                     </option>
                   ))}
                 </select>

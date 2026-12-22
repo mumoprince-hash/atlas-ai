@@ -77,6 +77,28 @@ async function apiRequest<T>(
   return response.json();
 }
 
+/**
+ * Download a CSV export endpoint through the browser (auth headers included).
+ * Used by the track record and idea-sheet exports.
+ */
+export async function downloadCsv(path: string, filename: string): Promise<void> {
+  const authHeaders = await getAuthHeaders();
+  const response = await fetch(`${API_BASE}${path}`, { headers: authHeaders });
+  if (!response.ok) {
+    const text = await response.text().catch(() => "");
+    throw new Error(`Export failed ${response.status}: ${text || response.statusText}`);
+  }
+  const blob = await response.blob();
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement("a");
+  link.href = url;
+  link.download = filename;
+  document.body.appendChild(link);
+  link.click();
+  link.remove();
+  URL.revokeObjectURL(url);
+}
+
 export const api = {
   // Health
   getHealth: () => apiRequest<HealthResponse>("/health"),

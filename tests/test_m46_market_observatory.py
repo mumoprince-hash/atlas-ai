@@ -88,30 +88,44 @@ class TestMarketInstruments:
     """Test GET /market/instruments endpoint."""
 
     def test_list_instruments(self):
-        """Instrument discovery returns instruments from Coinbase provider."""
+        """Instrument discovery covers every asset class in the registry."""
+        from atlas.markets.registry import INSTRUMENTS
+
         client = TestClient(app)
         with patch.object(
             app_state.coinbase_adapter, "list_instruments"
         ) as mock_list:
-            mock_list.return_value = [_make_instrument(), _make_instrument(symbol="ETH/USD", canonical_id="CRYPTO:ETH/USD:COINBASE", provider_id="ETH-USD")]
+            mock_list.return_value = [
+                _make_instrument(),
+                _make_instrument(
+                    symbol="ETH/USD",
+                    canonical_id="CRYPTO:ETH/USD:COINBASE",
+                    provider_id="ETH-USD",
+                ),
+            ]
             response = client.get("/market/instruments")
             assert response.status_code == 200
             data = response.json()
-            assert data["provider"] == "coinbase"
-            assert data["total"] == 2
-            assert len(data["instruments"]) == 2
-            assert data["instruments"][0]["symbol"] == "BTC/USD"
-            assert data["instruments"][0]["canonical_id"] == "CRYPTO:BTC/USD:COINBASE"
+            # Registry is authoritative; Coinbase rows already in it are deduped.
+            assert data["total"] == len(INSTRUMENTS)
+            assert "coinbase" in data["provider"]
+            assert "yahoo" in data["provider"]
+            by_symbol = {row["symbol"]: row for row in data["instruments"]}
+            assert {"BTC/USD", "EUR/USD", "AAPL", "SPY", "SPX", "XAU/USD", "WTI"} <= set(by_symbol)
+            assert by_symbol["AAPL"]["asset_class"] == "stocks"
 
     def test_list_instruments_provider_error(self):
-        """Provider discovery failure returns 502."""
+        """Coinbase discovery failure still returns the registry catalog."""
         client = TestClient(app)
         with patch.object(
             app_state.coinbase_adapter, "list_instruments"
         ) as mock_list:
             mock_list.side_effect = Exception("Provider unavailable")
             response = client.get("/market/instruments")
-            assert response.status_code == 502
+            assert response.status_code == 200
+            data = response.json()
+            assert data["total"] > 0
+            assert data["provider"] != "coinbase"
 
 
 class TestMarketOverview:
@@ -238,6 +252,69 @@ class TestMarketCandles:
                 "&start=2024-01-02T00:00:00Z&end=2024-01-01T00:00:00Z"
             )
             assert response.status_code == 400
+
+
+class TestMultiAssetMarketEndpoints:
+    """Non-crypto asset classes are routed to their own provider."""
+
+    def test_overview_uses_catalog_snapshot(self):
+        client = TestClient(app)
+        snapshot = {
+            "instrument_id": "AAPL",
+            "symbol": "AAPL",
+            "last_price": "190.5",
+            "bid": None,
+            "ask": None,
+            "change_24h": "1.2",
+            "change_24h_pct": "0.63",
+            "high_24h": "191.0",
+            "low_24h": "188.9",
+            "volume_24h": "5.0e7",
+            "source": "yahoo",
+            "last_update": "2024-01-02T00:00:00+00:00",
+            "data_freshness": "delayed",
+            "quality_flags": [],
+        }
+        with patch("atlas.markets.catalog.snapshot", return_value=snapshot):
+            response = client.get("/market/overview?instrument_id=AAPL")
+        assert response.status_code == 200
+        data = response.json()["overview"]
+        assert data["instrument_id"] == "AAPL"
+        assert data["source"] == "yahoo"
+        assert data["bid"] is None
+        assert data["data_freshness"] == "delayed"
+
+    def test_candles_routed_to_provider(self):
+        from atlas.models import Candle
+
+        client = TestClient(app)
+        candles = [
+            Candle(
+                symbol="AAPL",
+                timeframe="1d",
+                timestamp=datetime(2024, 1, 1, tzinfo=UTC),
+                open=185.0,
+                high=190.0,
+                low=184.0,
+                close=189.0,
+                volume=1_000_000.0,
+                source="yahoo",
+                asset_class="stocks",
+            )
+        ]
+        with patch("atlas.markets.catalog.fetch_candles", return_value=candles):
+            response = client.get("/market/candles?instrument_id=AAPL&timeframe=1d&limit=10")
+        assert response.status_code == 200
+        data = response.json()
+        assert data["instrument_id"] == "AAPL"
+        assert data["total"] == 1
+        assert data["candles"][0]["source"] == "yahoo"
+        assert data["candles"][0]["close"] == "189"
+
+    def test_candles_rejects_timeframe_provider_cannot_serve(self):
+        client = TestClient(app)
+        response = client.get("/market/candles?instrument_id=AAPL&timeframe=6h")
+        assert response.status_code == 400
 
 
 class TestMarketWatchlist:

@@ -8,12 +8,12 @@ import {
   Alert, Badge, Button, EmptyState, PageHeader, Panel, PanelHeader, Select, Skeleton,
   Table, TableBody, TableCell, TableHeader, TableHeaderCell, TableRow,
 } from "../components/ui";
-import { api } from "../services/api";
+import { api, downloadCsv } from "../services/api";
 import type {
   DemoAccount, PaperPosition, PaperTrade, PredictionRow, SelfVetResponse, TrackRecordResponse,
 } from "../services/api";
 import { cn } from "../lib/utils";
-import { CheckCircle2, RefreshCw, Target, XCircle } from "lucide-react";
+import { CheckCircle2, Download, RefreshCw, Target, XCircle } from "lucide-react";
 
 function pct(value: number | null | undefined): string {
   return value === null || value === undefined ? "—" : `${value.toFixed(1)}%`;
@@ -104,9 +104,17 @@ export function TrackRecordPage() {
         title="Track Record"
         description="Every call ATLAS makes is written down before the outcome is known, then graded against real candles. Walk-forward replay shows how the model behaves on history; the ledger shows how it behaves forward."
         actions={
-          <Button variant="secondary" onClick={() => void load(true)} disabled={loading}>
-            <RefreshCw size={15} className={loading ? "animate-spin" : ""} /> Re-grade
-          </Button>
+          <div className="flex items-center gap-2">
+            <Button
+              variant="secondary"
+              onClick={() => void downloadCsv("/elite/track-record/export?limit=500", "atlas-track-record.csv")}
+            >
+              <Download size={15} /> Export CSV
+            </Button>
+            <Button variant="secondary" onClick={() => void load(true)} disabled={loading}>
+              <RefreshCw size={15} className={loading ? "animate-spin" : ""} /> Re-grade
+            </Button>
+          </div>
         }
       />
 

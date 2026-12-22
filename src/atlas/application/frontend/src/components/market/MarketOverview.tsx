@@ -70,8 +70,14 @@ export function MarketOverview({ instrumentId }: { instrumentId: string }) {
   }
 
   const isPositive = overview.change_24h_pct ? parseFloat(overview.change_24h_pct) >= 0 : false;
+  // "delayed" is the honest state for daily providers (equities, FX, metals):
+  // the candle is real, it just is not a streaming tick.
   const freshnessVariant =
-    overview.data_freshness === "live" ? "success" : overview.data_freshness === "stale" ? "warning" : "destructive";
+    overview.data_freshness === "live"
+      ? "success"
+      : overview.data_freshness === "stale" || overview.data_freshness === "delayed"
+        ? "warning"
+        : "destructive";
 
   return (
     <Panel className="p-6">

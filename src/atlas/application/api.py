@@ -1272,46 +1272,82 @@ async def provider_health(
 
 @app.get("/market/instruments", response_model=InstrumentsResponse)
 async def market_instruments() -> InstrumentsResponse:
-    """List discoverable instruments from the Coinbase public provider."""
-    try:
-        instruments = list(app_state.coinbase_adapter.list_instruments())
-    except Exception as exc:  # noqa: BLE001 - provider discovery failure
-        raise HTTPException(status_code=502, detail=f"provider discovery failed: {exc}")
+    """List every instrument ATLAS can observe, across all asset classes.
 
-    items = [
-        InstrumentSummary(
-            canonical_id=inst.canonical_id,
-            symbol=inst.symbol,
-            asset_class=inst.asset_class.value,
-            base_currency=inst.base_currency,
-            quote_currency=inst.quote_currency,
-            exchange=inst.exchange,
-            venue=inst.venue,
-            status=inst.status.value,
-            description=inst.description,
-            provider_ids=dict(inst.provider_ids),
+    The registry is authoritative (it is exactly what the Trade Ideas scan
+    covers), so a Coinbase discovery failure degrades the list rather than
+    emptying it. Newly listed Coinbase products are merged in when the public
+    endpoint answers.
+    """
+    from atlas.markets import catalog as market_catalog
+
+    rows: list[dict[str, Any]] = market_catalog.catalog()
+    seen = {row["symbol"] for row in rows}
+    try:
+        discovered = list(app_state.coinbase_adapter.list_instruments())
+    except Exception:  # noqa: BLE001 - discovery failure must not empty the catalog
+        discovered = []
+    for inst in discovered:
+        # Only actively trading USD books: discovery also returns delisted and
+        # non-USD pairs, which would bury the registry in noise.
+        if inst.status.value != "active" or inst.quote_currency != "USD":
+            continue
+        if inst.symbol in seen:
+            continue
+        seen.add(inst.symbol)
+        rows.append(
+            {
+                "canonical_id": inst.canonical_id,
+                "symbol": inst.symbol,
+                "asset_class": inst.asset_class.value,
+                "base_currency": inst.base_currency,
+                "quote_currency": inst.quote_currency,
+                "exchange": inst.exchange,
+                "venue": inst.venue,
+                "status": inst.status.value,
+                "description": inst.description,
+                "provider_ids": dict(inst.provider_ids),
+            }
         )
-        for inst in instruments
-    ]
+
+    providers = sorted({str(row["exchange"]) for row in rows if row.get("exchange")})
     return InstrumentsResponse(
-        instruments=items,
-        provider="coinbase",
-        total=len(items),
+        instruments=[InstrumentSummary(**row) for row in rows],
+        provider=",".join(providers) if providers else "none",
+        total=len(rows),
     )
 
 
 @app.get("/market/overview", response_model=MarketOverviewResponse)
 async def market_overview(instrument_id: str = "BTC/USD") -> MarketOverviewResponse:
-    """Return real market overview for an instrument.
+    """Return a real market overview for any catalog instrument.
 
-    All price data comes from the Coinbase public ticker endpoint.
-    Unavailable fields are explicitly None — never fabricated as zero.
+    Crypto keeps the live Coinbase ticker (bid/ask plus tick-level freshness).
+    Every other asset class is priced from the candles its provider actually
+    publishes and labelled ``delayed`` — never fabricated as a live tick.
     """
     from atlas.market_data.interfaces import QuoteRequest
+    from atlas.markets import catalog as market_catalog
+
+    instrument = market_catalog.resolve_instrument(instrument_id)
+    display_id = instrument.id if instrument is not None else instrument_id
+
+    # Non-crypto asset classes have no quote endpoint: build the overview from
+    # the provider's own candles.
+    if instrument is not None and instrument.source != "coinbase":
+        try:
+            snapshot = market_catalog.snapshot(instrument)
+        except Exception as exc:  # noqa: BLE001 - provider fetch failure
+            raise HTTPException(
+                status_code=502,
+                detail=f"market data unavailable for {instrument.id}: {exc}",
+            )
+        return MarketOverviewResponse(overview=MarketOverview(**snapshot))
 
     # Validate instrument exists via provider
+    lookup_id = instrument.source_symbol if instrument is not None else instrument_id
     try:
-        inst = app_state.coinbase_adapter.get_instrument(instrument_id)
+        inst = app_state.coinbase_adapter.get_instrument(lookup_id)
     except Exception as exc:  # noqa: BLE001 - provider lookup failure
         raise HTTPException(status_code=502, detail=f"instrument lookup failed: {exc}")
 
@@ -1324,6 +1360,14 @@ async def market_overview(instrument_id: str = "BTC/USD") -> MarketOverviewRespo
             QuoteRequest(instrument_id=inst.canonical_id)
         )
     except Exception as exc:  # noqa: BLE001 - quote fetch failure
+        # A ticker outage must not hide a perfectly good candle feed.
+        if instrument is not None:
+            try:
+                snapshot = market_catalog.snapshot(instrument)
+            except Exception:  # noqa: BLE001 - snapshot unavailable too
+                pass
+            else:
+                return MarketOverviewResponse(overview=MarketOverview(**snapshot))
         raise HTTPException(status_code=502, detail=f"quote fetch failed: {exc}")
 
     # Determine freshness
@@ -1378,7 +1422,7 @@ async def market_overview(instrument_id: str = "BTC/USD") -> MarketOverviewRespo
 
     return MarketOverviewResponse(
         overview=MarketOverview(
-            instrument_id=inst.canonical_id,
+            instrument_id=display_id,
             symbol=inst.symbol,
             last_price=str(quote.last) if quote and quote.last is not None else None,
             bid=str(quote.bid) if quote and quote.bid is not None else None,
@@ -1396,6 +1440,78 @@ async def market_overview(instrument_id: str = "BTC/USD") -> MarketOverviewRespo
     )
 
 
+def _catalog_candles(
+    instrument: Any,
+    timeframe: str,
+    start: str | None,
+    end: str | None,
+    limit: int,
+) -> MarketCandlesResponse:
+    """Candles for a registry instrument, routed to its own provider."""
+    from atlas.markets import catalog as market_catalog
+    from atlas.timeframes import duration_seconds
+
+    if not market_catalog.supports_timeframe(instrument.source, timeframe):
+        supported = list(market_catalog.PROVIDER_TIMEFRAMES.get(instrument.source, ()))
+        raise HTTPException(
+            status_code=400,
+            detail=(
+                f"{instrument.source} does not serve timeframe {timeframe!r}; "
+                f"supported={supported}"
+            ),
+        )
+    if limit < 1 or limit > 500:
+        raise HTTPException(status_code=400, detail="limit must be between 1 and 500")
+
+    try:
+        candles = market_catalog.fetch_candles(instrument, timeframe, limit)
+    except Exception as exc:  # noqa: BLE001 - provider fetch failure
+        raise HTTPException(
+            status_code=502,
+            detail=f"candle fetch failed for {instrument.id}: {exc}",
+        )
+
+    if start:
+        try:
+            start_dt = datetime.fromisoformat(start.replace("Z", "+00:00"))
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=f"invalid start: {exc}")
+        candles = [c for c in candles if c.timestamp >= start_dt]
+    if end:
+        try:
+            end_dt = datetime.fromisoformat(end.replace("Z", "+00:00"))
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=f"invalid end: {exc}")
+        candles = [c for c in candles if c.timestamp <= end_dt]
+
+    try:
+        bar_seconds = duration_seconds(timeframe)
+    except Exception:  # noqa: BLE001 - unknown timeframe label: assume closed bars
+        bar_seconds = 0
+    now = datetime.now(UTC)
+
+    items = [
+        MarketCandle(
+            open_time=c.timestamp.isoformat(),
+            close_time=(c.timestamp + timedelta(seconds=bar_seconds)).isoformat(),
+            open=f"{c.open:.10g}",
+            high=f"{c.high:.10g}",
+            low=f"{c.low:.10g}",
+            close=f"{c.close:.10g}",
+            volume=f"{c.volume:.10g}",
+            is_complete=bar_seconds > 0 and (c.timestamp + timedelta(seconds=bar_seconds)) <= now,
+            source=c.source,
+        )
+        for c in candles
+    ]
+    return MarketCandlesResponse(
+        instrument_id=instrument.id,
+        timeframe=timeframe,
+        candles=items,
+        total=len(items),
+    )
+
+
 @app.get("/market/candles", response_model=MarketCandlesResponse)
 async def market_candles(
     instrument_id: str = "BTC/USD",
@@ -1404,15 +1520,22 @@ async def market_candles(
     end: str | None = None,
     limit: int = 100,
 ) -> MarketCandlesResponse:
-    """Return historical OHLCV candles for an instrument.
+    """Return historical OHLCV candles for any catalog instrument.
 
-    Data comes from the Coinbase public REST endpoint or the local store.
-    No interpolation or fabrication of missing prices.
+    Registry instruments are served by their own provider (Coinbase hourly,
+    Yahoo daily/intraday, Frankfurter daily FX). Legacy Coinbase canonical ids
+    keep the original provider + local-store path. No interpolation or
+    fabrication of missing prices.
     """
     from datetime import datetime, timedelta
 
     from atlas.market_data.quality.candle_validator import validate_candle_full
     from atlas.market_data.quality.gap_detector import detect_gaps
+    from atlas.markets import catalog as market_catalog
+
+    instrument = market_catalog.resolve_instrument(instrument_id)
+    if instrument is not None:
+        return _catalog_candles(instrument, timeframe, start, end, limit)
 
     # Validate instrument
     try:
@@ -1562,21 +1685,29 @@ async def market_watchlist_add(
     """Add an instrument to the watchlist (owner-scoped)."""
     owner_id = _watchlist_owner_id(user, item.account_id)
 
-    # Validate instrument exists via provider
-    try:
-        inst = app_state.coinbase_adapter.get_instrument(item.instrument_id)
-    except Exception as exc:  # noqa: BLE001
-        raise HTTPException(status_code=502, detail=f"instrument lookup failed: {exc}")
+    # Validate instrument exists: registry instruments (all asset classes) first,
+    # then Coinbase canonical ids for anything outside the registry.
+    from atlas.markets import catalog as market_catalog
 
-    if inst is None:
-        raise HTTPException(status_code=404, detail=f"instrument not found: {item.instrument_id}")
+    instrument = market_catalog.resolve_instrument(item.instrument_id)
+    if instrument is not None:
+        canonical_id, symbol, asset_class = instrument.id, instrument.id, instrument.asset_class
+    else:
+        try:
+            inst = app_state.coinbase_adapter.get_instrument(item.instrument_id)
+        except Exception as exc:  # noqa: BLE001
+            raise HTTPException(status_code=502, detail=f"instrument lookup failed: {exc}")
+
+        if inst is None:
+            raise HTTPException(status_code=404, detail=f"instrument not found: {item.instrument_id}")
+        canonical_id, symbol, asset_class = inst.canonical_id, inst.symbol, inst.asset_class.value
 
     # Durable persistence (idempotent: duplicate adds update timestamp only)
     app_state.watchlist_store.add_watchlist_item(
         account_id=owner_id,
-        instrument_id=inst.canonical_id,
-        symbol=inst.symbol,
-        asset_class=inst.asset_class.value,
+        instrument_id=canonical_id,
+        symbol=symbol,
+        asset_class=asset_class,
         added_at=item.added_at,
     )
 

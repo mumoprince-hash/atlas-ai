@@ -14,6 +14,8 @@ avoid a circular import (``api.py`` includes this router).
 """
 from __future__ import annotations
 
+import csv
+import io
 import json
 import queue
 import threading
@@ -21,7 +23,7 @@ from datetime import UTC, datetime
 from typing import Any
 
 from fastapi import APIRouter, HTTPException, Query
-from fastapi.responses import StreamingResponse
+from fastapi.responses import Response, StreamingResponse
 from pydantic import BaseModel, Field
 
 from atlas.intelligence.elite_indicators import compute_indicator, list_indicators
@@ -481,6 +483,135 @@ def track_record(limit: int = Query(100, ge=1, le=500), resolve_pending: bool = 
 
     return track_mod.report(
         app_state.ledger_service, limit=limit, resolve_pending=resolve_pending
+    )
+
+
+@router.get("/recommendations/export")
+def recommendations_export(
+    asset_class: str | None = None,
+    limit: int = Query(100, ge=1, le=200),
+    account_id: str = "demo",
+    refresh: bool = False,
+) -> Response:
+    """CSV of the current idea sheet, sized for the given paper account."""
+    from atlas.application.api import app_state
+    from atlas.markets import recommendations as rec_mod
+
+    equity, risk_pct, cash = _account_risk(account_id)
+    payload = rec_mod.recommend(
+        asset_class=asset_class,
+        limit=limit,
+        equity=equity,
+        risk_pct=risk_pct,
+        max_notional=cash * rec_mod.RISK_HEADROOM,
+        refresh=refresh,
+    )
+    buffer = io.StringIO()
+    writer = csv.writer(buffer)
+    writer.writerow(
+        [
+            "symbol",
+            "asset_class",
+            "side",
+            "probability",
+            "confidence_pct",
+            "last_price",
+            "entry",
+            "stop",
+            "target",
+            "rr",
+            "quantity",
+            "notional",
+            "risk_amount",
+            "blocked_reason",
+            "timeframe",
+            "provider",
+            "decision_candle_timestamp",
+        ]
+    )
+    for item in payload["recommendations"]:
+        levels = item.get("levels") or {}
+        sizing = item.get("sizing") or {}
+        writer.writerow(
+            [
+                item.get("symbol"),
+                item.get("asset_class"),
+                item.get("side"),
+                item.get("probability"),
+                item.get("confidence_pct"),
+                item.get("last_price"),
+                levels.get("entry"),
+                levels.get("stop"),
+                levels.get("target"),
+                levels.get("rr"),
+                sizing.get("quantity"),
+                sizing.get("notional"),
+                sizing.get("actual_risk"),
+                sizing.get("blocked_reason"),
+                item.get("timeframe"),
+                item.get("provider"),
+                item.get("decision_candle_timestamp"),
+            ]
+        )
+    return Response(
+        content=buffer.getvalue(),
+        media_type="text/csv",
+        headers={"Content-Disposition": 'attachment; filename="atlas-recommendations.csv"'},
+    )
+
+
+@router.get("/track-record/export")
+def track_record_export(
+    limit: int = Query(200, ge=1, le=500),
+    asset_class: str | None = None,
+) -> Response:
+    """CSV of every recorded prediction with its graded outcome."""
+    from atlas.application.api import app_state
+    from atlas.markets import track_record as track_mod
+
+    report = track_mod.report(app_state.ledger_service, limit=limit)
+    rows = [
+        row
+        for row in report["rows"]
+        if asset_class is None or row.get("asset_class") == asset_class
+    ]
+    buffer = io.StringIO()
+    writer = csv.writer(buffer)
+    writer.writerow(
+        [
+            "symbol",
+            "asset_class",
+            "timeframe",
+            "side",
+            "confidence_pct",
+            "decided_at",
+            "horizon_bars",
+            "status",
+            "correct",
+            "return_pct",
+            "data_source",
+        ]
+    )
+    for row in rows:
+        writer.writerow(
+            [
+                row.get("symbol"),
+                row.get("asset_class"),
+                row.get("timeframe"),
+                row.get("side"),
+                row.get("confidence_pct"),
+                row.get("decided_at"),
+                row.get("horizon_bars"),
+                row.get("status"),
+                row.get("correct"),
+                row.get("return_pct"),
+                row.get("data_source"),
+            ]
+        )
+    return Response(
+        content=buffer.getvalue(),
+        media_type="text/csv",
+        headers={"Content-Disposition": 'attachment; filename="atlas-track-record.csv"'},
     )
 
 
