@@ -5,6 +5,15 @@
 
 function defaultWsBase(): string {
   if (import.meta.env.VITE_WS_BASE) return import.meta.env.VITE_WS_BASE as string;
+  // Mirror the HTTP API base: in dev the page is served from 5173 and the API
+  // lives on 8000, so a same-origin socket would point at the dev server and
+  // never connect. Keep both transports on the same host.
+  if (import.meta.env.VITE_API_BASE) {
+    return (import.meta.env.VITE_API_BASE as string).replace(/^http/, "ws");
+  }
+  if (typeof window !== "undefined" && window.location?.port === "5173") {
+    return "ws://127.0.0.1:8000";
+  }
   if (typeof window !== "undefined" && window.location?.host) {
     const proto = window.location.protocol === "https:" ? "wss:" : "ws:";
     return `${proto}//${window.location.host}`;
