@@ -5,7 +5,7 @@ import { useState } from "react";
 import { NavLink } from "react-router-dom";
 import {
   LayoutDashboard, LineChart, Activity, Target, User, ArrowLeftRight,
-  PanelLeftClose, PanelLeftOpen, Radio, Terminal, Bot,
+  PanelLeftClose, PanelLeftOpen, Radio, Terminal, Bot, FlaskConical, Bell,
 } from "lucide-react";
 import { cn } from "../lib/utils";
 import { useAppState } from "../store";
@@ -15,7 +15,9 @@ const NAV_ITEMS = [
   { label: "Terminal Overview", icon: Terminal, path: "/terminal" },
   { label: "Markets", icon: LineChart, path: "/market" },
   { label: "Trade Ideas", icon: Target, path: "/ideas" },
+  { label: "Backtest", icon: FlaskConical, path: "/backtest" },
   { label: "Trade Desk", icon: ArrowLeftRight, path: "/trade" },
+  { label: "Alerts", icon: Bell, path: "/alerts" },
   { label: "AI Assistant", icon: Bot, path: "/agent" },
   { label: "Track Record", icon: Activity, path: "/track-record" },
   { label: "Profile", icon: User, path: "/profile" },

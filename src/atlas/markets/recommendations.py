@@ -33,6 +33,7 @@ are reported in ``skipped`` with the reason, never synthesized.
 """
 from __future__ import annotations
 
+import bisect
 import threading
 import time
 from collections.abc import Callable, Sequence
@@ -79,6 +80,23 @@ CLASS_MODEL_MIN_ROWS = 1000
 RECENCY_HALF_LIFE_DAYS = 60.0
 # Retraining cadence during the walk-forward replay (rows per fold).
 REFIT_STRIDE = 40
+# Multi-timeframe confluence: an idea on the primary timeframe only becomes
+# actionable when the trend on the confirming (higher) timeframe agrees with it.
+# The intent is fewer, better trades - the self-vet endpoint reports the measured
+# accuracy delta rather than assuming the filter helps.
+CONFIRM_TIMEFRAME: dict[str, str] = {"1h": "1d", "1d": "1w"}
+CONFIRM_BARS = 120
+# Enforcing the gate is opt-in. It was measured (see ``self_vet``'s ``confluence``
+# block) and on the current window requiring higher-timeframe agreement *lowered*
+# out-of-sample accuracy, so it ships as a reported signal plus an explicit switch
+# rather than as a default rule that quietly destroys the edge.
+REQUIRE_CONFLUENCE = False
+# Primary bars per confirming bar when the provider cannot serve it natively.
+RESAMPLE_RATIO: dict[tuple[str, str], int] = {("1h", "1d"): 24, ("1d", "1w"): 5}
+HTF_FAST = 10
+HTF_SLOW = 30
+HTF_SLOPE_BARS = 5
+HTF_MIN_BARS = HTF_SLOW + 1
 
 
 # ---------------------------------------------------------------------------
@@ -217,9 +235,218 @@ def default_candle_getter(symbol: str, timeframe: str = "1h", bars: int = BARS) 
     return out
 
 
+# Captured at import: if ``default_candle_getter`` has been replaced (tests inject
+# their own candle source), the scan treats itself as offline and will not reach
+# the network for confirming timeframes or write the shared cache.
+_CANONICAL_CANDLE_GETTER = default_candle_getter
+
+
+# ---------------------------------------------------------------------------
+# Confirming (higher) timeframe
+# ---------------------------------------------------------------------------
+def confirm_timeframe(timeframe: str) -> str | None:
+    """Higher timeframe that has to agree before ``timeframe`` ideas are actionable."""
+    return CONFIRM_TIMEFRAME.get(timeframe)
+
+
+def _resample(candles: Sequence[Candle], ratio: int, timeframe: str) -> list[Candle]:
+    """Aggregate ``ratio`` complete bars into one. The running (partial) group is dropped.
+
+    Dropping the tail is what keeps the confirming series causal: a bar that is
+    still forming cannot be used to confirm a decision taken inside it.
+    """
+    if ratio < 2 or len(candles) < ratio * 2:
+        return []
+    groups = len(candles) // ratio
+    out: list[Candle] = []
+    for g in range(groups):
+        chunk = candles[g * ratio : (g + 1) * ratio]
+        first, last = chunk[0], chunk[-1]
+        out.append(
+            Candle(
+                symbol=first.symbol,
+                timeframe=timeframe,
+                timestamp=first.timestamp,
+                open=float(first.open),
+                high=max(float(c.high) for c in chunk),
+                low=min(float(c.low) for c in chunk),
+                close=float(last.close),
+                volume=sum(float(c.volume) for c in chunk),
+                source=first.source,
+                asset_class=getattr(first, "asset_class", "unknown") or "unknown",
+            )
+        )
+    return out
+
+
+def _ema_series(values: Sequence[float], period: int) -> list[float]:
+    """Causal EMA seeded with an SMA of the first ``period`` values."""
+    if not values:
+        return []
+    alpha = 2.0 / (period + 1.0)
+    seed = sum(values[:period]) / min(period, len(values))
+    out = [seed] * len(values)
+    for i in range(1, len(values)):
+        out[i] = out[i - 1] + alpha * (values[i] - out[i - 1])
+    return out
+
+
+def _frame(series: Sequence[Candle], timeframe: str) -> dict[str, Any] | None:
+    """Trend frame for a confirming series (closes + causal EMA pair + close times)."""
+    if len(series) < HTF_MIN_BARS:
+        return None
+    closes = [float(c.close) for c in series]
+    span = duration_seconds(timeframe)
+    return {
+        "timeframe": timeframe,
+        "closes": closes,
+        "fast": _ema_series(closes, HTF_FAST),
+        "slow": _ema_series(closes, HTF_SLOW),
+        "close_times": [c.timestamp + timedelta(seconds=span) for c in series],
+        "bars": len(closes),
+        "source": str(getattr(series[-1], "source", "") or ""),
+    }
+
+
+def _trend_at(frame: dict[str, Any], index: int) -> str:
+    """``up`` / ``down`` / ``flat`` from values at or before ``index``."""
+    closes: list[float] = frame["closes"]
+    if index < HTF_SLOW or index - HTF_SLOPE_BARS < 0:
+        return "flat"
+    fast = frame["fast"][index]
+    slow = frame["slow"][index]
+    prev = closes[index - HTF_SLOPE_BARS]
+    slope = (closes[index] - prev) / prev if prev > 0 else 0.0
+    if fast > slow and slope > 0:
+        return "up"
+    if fast < slow and slope < 0:
+        return "down"
+    return "flat"
+
+
+def _trend_for(frame: dict[str, Any], moment: datetime) -> str | None:
+    """Trend known at ``moment`` (only bars that had already closed)."""
+    times: list[datetime] = frame["close_times"]
+    index = bisect.bisect_right(times, moment) - 1
+    if index < HTF_SLOW:
+        return None
+    return _trend_at(frame, index)
+
+
+def _confluence_block(frame: dict[str, Any] | None, side: str) -> dict[str, Any]:
+    """Compare the primary-timeframe side with the confirming-timeframe trend."""
+    if frame is None:
+        return {
+            "available": False,
+            "timeframe": None,
+            "trend": None,
+            "agrees": None,
+            "passed": False,
+            "bars": 0,
+            "source": None,
+            "reason": "confirming timeframe unavailable (not enough higher-timeframe history)",
+        }
+    # The last bar of a live fetch is often still forming; only closed bars count.
+    now = datetime.now(UTC)
+    times: list[datetime] = frame["close_times"]
+    index = bisect.bisect_right(times, now) - 1
+    trend = _trend_at(frame, index) if index >= HTF_SLOW else "flat"
+    wants = "up" if side == "long" else "down"
+    agrees = trend == wants if side in {"long", "short"} else None
+    slope_prev = frame["closes"][max(0, index - HTF_SLOPE_BARS)]
+    slope_pct = None
+    if slope_prev:
+        slope_pct = round((frame["closes"][index] - slope_prev) / slope_prev * 100.0, 3)
+    if side == "no_trade":
+        reason = "primary timeframe already abstained"
+    elif agrees:
+        reason = f"{frame['timeframe']} trend {trend} confirms the {side}"
+    elif trend == "flat":
+        reason = f"{frame['timeframe']} trend is flat - no confirmation for the {side}"
+    else:
+        reason = f"{frame['timeframe']} trend {trend} contradicts the {side}"
+    return {
+        "available": True,
+        "timeframe": frame["timeframe"],
+        "trend": trend,
+        "agrees": agrees,
+        "passed": bool(agrees),
+        "bars": frame["bars"],
+        "source": frame["source"] or None,
+        "slope_pct": slope_pct,
+        "reason": reason,
+    }
+
+
+def _confirm_series(
+    market: Market, candles: Sequence[Candle], getter: CandleGetter
+) -> list[Candle]:
+    """Higher-timeframe candles: provider-native when possible, else resampled.
+
+    The primary getter is reused so a caller that injects its own candle source
+    (tests, offline replay) never reaches the network through this path.
+    """
+    confirm = confirm_timeframe(market.timeframe)
+    if confirm is None:
+        return []
+    try:
+        native = getter(market.symbol, confirm, CONFIRM_BARS)
+        if native:
+            return list(native)
+    except Exception:  # noqa: BLE001 - fall back to resampling the primary series
+        pass
+    ratio = RESAMPLE_RATIO.get((market.timeframe, confirm), 0)
+    return _resample(candles, ratio, confirm) if ratio else []
+
+
+def _load_confirming(
+    by_symbol: dict[str, list[Candle]],
+    getter: CandleGetter,
+    *,
+    live: bool,
+    refresh: bool = False,
+) -> dict[str, tuple[str, list[Candle]]]:
+    """Confirming series per symbol, fetched once per scan window.
+
+    ``live=False`` (tests inject their own candles) never writes the shared cache:
+    a synthetic series must not outlive the test that produced it.
+    """
+    if live and not refresh and _CACHE["confirm"]:
+        return dict(_CACHE["confirm"])
+
+    out: dict[str, tuple[str, list[Candle]]] = {}
+
+    def work(market: Market) -> tuple[str, str, list[Candle]] | None:
+        confirm = confirm_timeframe(market.timeframe)
+        candles = by_symbol.get(market.symbol)
+        if confirm is None or not candles:
+            return None
+        series = _confirm_series(market, candles, getter)
+        if not series:
+            return None
+        return market.symbol, confirm, series
+
+    with ThreadPoolExecutor(max_workers=MAX_WORKERS) as pool:
+        futures = [pool.submit(work, m) for m in UNIVERSE if confirm_timeframe(m.timeframe)]
+        for future in as_completed(futures):
+            try:
+                result = future.result()
+            except Exception:  # noqa: BLE001 - a missing confirming series is not fatal
+                continue
+            if result is None:
+                continue
+            symbol, confirm, series = result
+            out[symbol] = (confirm, series)
+
+    if live:
+        with _CACHE_LOCK:
+            _CACHE["confirm"] = dict(out)
+    return out
+
+
 _CACHE_LOCK = threading.Lock()
 _FETCH_LOCK = threading.Lock()
-_CACHE: dict[str, Any] = {"ts": 0.0, "candles": {}, "failures": []}
+_CACHE: dict[str, Any] = {"ts": 0.0, "candles": {}, "failures": [], "confirm": {}}
 
 
 def _cache_is_fresh() -> bool:
@@ -292,6 +519,7 @@ def _load_candles(
             _CACHE["ts"] = time.monotonic()
             _CACHE["candles"] = dict(by_symbol)
             _CACHE["failures"] = list(failures)
+            _CACHE["confirm"] = {}
         return by_symbol, failures
 
 
@@ -301,6 +529,7 @@ def reset_cache() -> None:
         _CACHE["ts"] = 0.0
         _CACHE["candles"] = {}
         _CACHE["failures"] = []
+        _CACHE["confirm"] = {}
 
 
 def candles_by_symbol(
@@ -778,6 +1007,9 @@ def _analyze(
     market: Market,
     candles: Sequence[Candle],
     model: LogisticModel | None = None,
+    confirming: tuple[str, Sequence[Candle]] | None = None,
+    *,
+    require_confluence: bool | None = None,
 ) -> dict[str, Any]:
     if len(candles) < MIN_CANDLES:
         raise ValueError(f"only {len(candles)} candles (need {MIN_CANDLES})")
@@ -787,6 +1019,18 @@ def _analyze(
     levels = build_levels(score.close, score.atr, score.side)
     if score.side != "no_trade" and levels is None:
         raise ValueError("cannot build ATR-based stop/target for this series")
+    # Multi-timeframe confluence: always measured, only enforced when asked for.
+    enforced = REQUIRE_CONFLUENCE if require_confluence is None else bool(require_confluence)
+    frame = None
+    if confirming is not None and confirm_timeframe(market.timeframe) is not None:
+        frame = _frame(confirming[1], confirming[0])
+    confluence = _confluence_block(frame, score.side)
+    confluence["enforced"] = enforced
+    signal_side = score.side
+    actionable = score.side != "no_trade"
+    blocked = bool(actionable and enforced and confluence["available"] and not confluence["passed"])
+    if blocked:
+        actionable = False
     first_close = bundle["closes"][0]
     change_pct = (score.close - first_close) / first_close * 100.0 if first_close else None
     last = candles[-1]
@@ -796,7 +1040,10 @@ def _analyze(
         "timeframe": market.timeframe,
         "provider": market.provider,
         "side": score.side,
-        "actionable": score.side != "no_trade",
+        "signal_side": signal_side,
+        "actionable": actionable,
+        "blocked_by_confluence": blocked,
+        "confluence": confluence,
         "score": score.score,
         "confidence": score.confidence,
         "confidence_pct": round(score.confidence * 100.0, 2),
@@ -842,6 +1089,8 @@ def _dataset(
         rows.append(
             {
                 "timestamp": candles[i].timestamp,
+                "index": i,
+                "atr": _last_value(bundle["atr"], i),
                 "features": features,
                 "label": 1 if exit_price > entry else 0,
                 "entry": entry,
@@ -933,9 +1182,17 @@ def scan_markets(
     *,
     refresh: bool = False,
     candle_getter: CandleGetter | None = None,
+    require_confluence: bool | None = None,
 ) -> dict[str, Any]:
     """Score every instrument in the universe. Never raises for a dead provider."""
     by_symbol, failures = _load_candles(refresh=refresh, candle_getter=candle_getter)
+    getter = candle_getter or default_candle_getter
+    confirming = _load_confirming(
+        by_symbol,
+        getter,
+        live=getter is _CANONICAL_CANDLE_GETTER,
+        refresh=refresh,
+    )
     models = _fit_models(by_symbol)
     items: list[dict] = []
     skipped: list[dict] = list(failures)
@@ -944,7 +1201,15 @@ def scan_markets(
         if not candles:
             continue
         try:
-            items.append(_analyze(market, candles, models.for_class(market.asset_class)))
+            items.append(
+                _analyze(
+                    market,
+                    candles,
+                    models.for_class(market.asset_class),
+                    confirming.get(market.symbol),
+                    require_confluence=require_confluence,
+                )
+            )
         except Exception as exc:  # noqa: BLE001 - per-instrument failure is data
             skipped.append(
                 {
@@ -961,6 +1226,13 @@ def scan_markets(
         "universe_size": len(UNIVERSE),
         "scanned": len(items),
         "model": _model_summary(models),
+        "confluence": {
+            "enabled": True,
+            "enforced": bool(REQUIRE_CONFLUENCE if require_confluence is None else require_confluence),
+            "rule": ", ".join(f"{k} confirmed by {v}" for k, v in CONFIRM_TIMEFRAME.items()),
+            "measured": sum(1 for i in items if (i.get("confluence") or {}).get("available")),
+            "blocked": sum(1 for i in items if i.get("blocked_by_confluence")),
+        },
         "items": items,
         "skipped": sorted(skipped, key=lambda s: s["symbol"]),
         "providers": sorted({m.provider for m in UNIVERSE}),
@@ -995,9 +1267,12 @@ def recommend(
     refresh: bool = False,
     include_no_trade: bool = False,
     candle_getter: CandleGetter | None = None,
+    require_confluence: bool | None = None,
 ) -> dict[str, Any]:
     """Ranked pre-trade ideas plus the exact sizing a RiskGate-approved order would use."""
-    scan = scan_markets(refresh=refresh, candle_getter=candle_getter)
+    scan = scan_markets(
+        refresh=refresh, candle_getter=candle_getter, require_confluence=require_confluence
+    )
     items = scan["items"]
     if asset_class:
         items = [i for i in items if i["asset_class"] == asset_class]
@@ -1027,8 +1302,12 @@ def recommend(
         "universe_size": scan["universe_size"],
         "scanned": scan["scanned"],
         "model": scan["model"],
+        "confluence": scan["confluence"],
         "count": len(out),
         "actionable_count": sum(1 for i in scan["items"] if i["actionable"]),
+        "filtered_by_confluence": sum(
+            1 for i in scan["items"] if i.get("blocked_by_confluence")
+        ),
         "providers": scan["providers"],
         "equity": equity,
         "risk_pct": risk_pct,
@@ -1036,7 +1315,15 @@ def recommend(
         "recommendations": out,
         "skipped": scan["skipped"],
         "no_trade": [
-            {"symbol": i["symbol"], "score": i["score"], "reason": "score inside the neutral band"}
+            {
+                "symbol": i["symbol"],
+                "score": i["score"],
+                "reason": (
+                    (i.get("confluence") or {}).get("reason")
+                    if i.get("blocked_by_confluence")
+                    else "score inside the neutral band"
+                ),
+            }
             for i in scan["items"]
             if not i["actionable"] and (not asset_class or i["asset_class"] == asset_class)
         ],
@@ -1144,13 +1431,19 @@ def _walk_forward_graded(
     by_symbol: dict[str, list[Candle]],
     *,
     samples: int,
+    frames: dict[str, dict[str, Any]] | None = None,
 ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
     """Out-of-sample walk-forward over the whole universe.
 
     For every graded bar the direction model is refitted only on rows whose
     horizon had already resolved *before* that bar's timestamp. Nothing from the
     graded window can therefore reach the weights that grade it.
+
+    When ``frames`` carries confirming-timeframe trend frames, each graded row is
+    also tagged with the higher-timeframe trend known at that bar, which is what
+    makes the confluence delta measurable instead of assumed.
     """
+    frames = frames or {}
     pooled: list[dict[str, Any]] = []
     datasets: dict[str, list[dict[str, Any]]] = {}
     for market in UNIVERSE:
@@ -1211,6 +1504,11 @@ def _walk_forward_graded(
             correct = (row["label"] == 1) if side == "long" else (row["label"] == 0)
             move = (row["exit"] - row["entry"]) / row["entry"]
             trade_return = move if side == "long" else -move
+            frame = frames.get(row["symbol"])
+            trend = _trend_for(frame, row["timestamp"]) if frame else None
+            confluence_ok = None
+            if trend is not None:
+                confluence_ok = trend == ("up" if side == "long" else "down")
             graded.append(
                 {
                     "symbol": row["symbol"],
@@ -1223,6 +1521,8 @@ def _walk_forward_graded(
                     "exit": row["exit"],
                     "return_pct": round(trade_return * 100.0, 4),
                     "correct": correct,
+                    "confluence_trend": trend,
+                    "confluence_ok": confluence_ok,
                 }
             )
 
@@ -1250,7 +1550,19 @@ def self_vet(
     this endpoint is to know, not to look good.
     """
     by_symbol, failures = _load_candles(refresh=refresh, candle_getter=candle_getter)
-    graded_rows, meta = _walk_forward_graded(by_symbol, samples=samples)
+    vet_getter = candle_getter or default_candle_getter
+    confirming = _load_confirming(
+        by_symbol,
+        vet_getter,
+        live=vet_getter is _CANONICAL_CANDLE_GETTER,
+        refresh=refresh,
+    )
+    frames: dict[str, dict[str, Any]] = {}
+    for symbol, (confirm_tf, series) in confirming.items():
+        frame = _frame(series, confirm_tf)
+        if frame is not None:
+            frames[symbol] = frame
+    graded_rows, meta = _walk_forward_graded(by_symbol, samples=samples, frames=frames)
 
     def band(rows: list[dict]) -> dict[str, Any]:
         if not rows:
@@ -1282,6 +1594,28 @@ def self_vet(
     long_rows = [r for r in graded_rows if r["side"] == "long"]
     short_rows = [r for r in graded_rows if r["side"] == "short"]
 
+    # Confluence delta, measured on the same graded rows. Rows whose confirming
+    # series was too short to read a trend are reported as unmeasured rather than
+    # being scored as passes.
+    measured = [r for r in graded_rows if r.get("confluence_ok") is not None]
+    kept = [r for r in measured if r["confluence_ok"]]
+    filtered = [r for r in measured if not r["confluence_ok"]]
+    kept_band = band(kept)
+    filtered_band = band(filtered)
+    overall_accuracy = round(correct / total * 100.0, 2) if total else None
+    delta = None
+    if kept_band["accuracy_pct"] is not None and overall_accuracy is not None:
+        delta = round(kept_band["accuracy_pct"] - overall_accuracy, 2)
+    separation = None
+    if kept_band["accuracy_pct"] is not None and filtered_band["accuracy_pct"] is not None:
+        separation = round(kept_band["accuracy_pct"] - filtered_band["accuracy_pct"], 2)
+    if not measured:
+        verdict = "not measurable - no confirming-timeframe history was available"
+    elif delta is not None and delta > 0:
+        verdict = "confluence filter raised out-of-sample accuracy"
+    else:
+        verdict = "confluence filter did not raise out-of-sample accuracy on this window"
+
     return {
         "generated_at": datetime.now(UTC).isoformat(),
         "window_bars": samples,
@@ -1292,6 +1626,16 @@ def self_vet(
             "long_probability": LONG_PROB,
             "short_probability": SHORT_PROB,
             "abstain_band": f"{SHORT_PROB:.2f} - {LONG_PROB:.2f}",
+        },
+        "confluence": {
+            "rule": ", ".join(f"{k} confirmed by {v}" for k, v in CONFIRM_TIMEFRAME.items()),
+            "measured_rows": len(measured),
+            "unmeasured_rows": total - len(measured),
+            "kept": {"band": "confluence pass", **kept_band},
+            "filtered": {"band": "confluence blocked", **filtered_band},
+            "accuracy_delta_vs_all_pct": delta,
+            "kept_vs_filtered_pct": separation,
+            "verdict": verdict,
         },
         "overall": {
             "samples": total,

@@ -28,6 +28,12 @@ class PriceAlert:
     trigger_price: float
     triggered: bool = False  # set to True once the alert has fired
     triggered_at: str | None = None  # ISO8601 UTC when triggered
+    # Auto-execution: when the alert fires, open a demo trade in ``account_id``
+    # sized by the live recommendation and approved by RiskGate. Off by default
+    # because an alert firing is not the same thing as a tradeable edge.
+    auto_trade: bool = False
+    account_id: str | None = None
+    risk_pct: float | None = None
     created_at: str = field(default_factory=lambda: datetime.now(UTC).isoformat())
     updated_at: str = field(default_factory=lambda: datetime.now(UTC).isoformat())
 
@@ -42,6 +48,9 @@ class PriceAlert:
             "trigger_price": self.trigger_price,
             "triggered": self.triggered,
             "triggered_at": self.triggered_at,
+            "auto_trade": self.auto_trade,
+            "account_id": self.account_id,
+            "risk_pct": self.risk_pct,
             "created_at": self.created_at,
             "updated_at": self.updated_at,
         }
@@ -54,7 +63,7 @@ class AlertStoreError(RuntimeError):
 class AlertStore:
     """Durable alert store scoped to owner_id."""
 
-    SCHEMA_VERSION = 1
+    SCHEMA_VERSION = 2
 
     def __init__(self, db_path: str | Path = "data/market_data/alerts.db") -> None:
         self.db_path = Path(db_path)
@@ -80,11 +89,15 @@ class AlertStore:
                     trigger_price REAL NOT NULL,
                     triggered     INTEGER NOT NULL DEFAULT 0,
                     triggered_at  TEXT,
+                    auto_trade    INTEGER NOT NULL DEFAULT 0,
+                    account_id    TEXT,
+                    risk_pct      REAL,
                     created_at    TEXT NOT NULL,
                     updated_at    TEXT NOT NULL
                 )
                 """
             )
+            self._migrate(conn)
             conn.execute(
                 "CREATE INDEX IF NOT EXISTS idx_price_alerts_owner "
                 "ON price_alerts(owner_id)"
@@ -97,6 +110,18 @@ class AlertStore:
                 "CREATE INDEX IF NOT EXISTS idx_price_alerts_triggered "
                 "ON price_alerts(triggered)"
             )
+
+    def _migrate(self, conn: sqlite3.Connection) -> None:
+        """Add the auto-execution columns to databases created before v2."""
+        existing = {row["name"] for row in conn.execute("PRAGMA table_info(price_alerts)")}
+        additions = {
+            "auto_trade": "ALTER TABLE price_alerts ADD COLUMN auto_trade INTEGER NOT NULL DEFAULT 0",
+            "account_id": "ALTER TABLE price_alerts ADD COLUMN account_id TEXT",
+            "risk_pct": "ALTER TABLE price_alerts ADD COLUMN risk_pct REAL",
+        }
+        for column, statement in additions.items():
+            if column not in existing:
+                conn.execute(statement)
 
     def _dt_now(self) -> str:
         return datetime.now(UTC).isoformat()
@@ -142,6 +167,10 @@ class AlertStore:
         asset_class: str,
         direction: str,
         trigger_price: float,
+        *,
+        auto_trade: bool = False,
+        account_id: str | None = None,
+        risk_pct: float | None = None,
     ) -> PriceAlert:
         import uuid
 
@@ -152,8 +181,9 @@ class AlertStore:
                 """
                 INSERT INTO price_alerts
                 (alert_id, owner_id, instrument_id, symbol, asset_class, direction,
-                 trigger_price, triggered, triggered_at, created_at, updated_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                 trigger_price, triggered, triggered_at, auto_trade, account_id,
+                 risk_pct, created_at, updated_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     alert_id,
@@ -165,6 +195,9 @@ class AlertStore:
                     trigger_price,
                     0,
                     None,
+                    1 if auto_trade else 0,
+                    account_id,
+                    risk_pct,
                     now,
                     now,
                 ),
@@ -183,23 +216,26 @@ class AlertStore:
         if alert.owner_id != owner_id:
             raise AlertStoreError(f"alert {alert_id} is not owned by {owner_id}")
 
-        allowed = {"direction", "trigger_price"}
-        for key in changes:
-            if key not in allowed:
-                continue
-            setattr(alert, key, changes[key])
+        allowed = {"direction", "trigger_price", "auto_trade", "account_id", "risk_pct"}
+        for key, value in changes.items():
+            if key in allowed and value is not None:
+                setattr(alert, key, bool(value) if key == "auto_trade" else value)
         alert.updated_at = self._dt_now()
 
         with self._connect() as conn:
             conn.execute(
                 """
                 UPDATE price_alerts
-                SET direction=?, trigger_price=?, updated_at=?
+                SET direction=?, trigger_price=?, auto_trade=?, account_id=?,
+                    risk_pct=?, updated_at=?
                 WHERE alert_id=?
                 """,
                 (
                     alert.direction,
                     alert.trigger_price,
+                    1 if alert.auto_trade else 0,
+                    alert.account_id,
+                    alert.risk_pct,
                     alert.updated_at,
                     alert.alert_id,
                 ),
@@ -244,6 +280,7 @@ class AlertStore:
         return [self._row_to_alert(r) for r in rows]
 
     def _row_to_alert(self, row: sqlite3.Row) -> PriceAlert:
+        keys = set(row.keys())
         return PriceAlert(
             alert_id=row["alert_id"],
             owner_id=row["owner_id"],
@@ -254,6 +291,9 @@ class AlertStore:
             trigger_price=row["trigger_price"],
             triggered=bool(row["triggered"]),
             triggered_at=row["triggered_at"],
+            auto_trade=bool(row["auto_trade"]) if "auto_trade" in keys else False,
+            account_id=row["account_id"] if "account_id" in keys else None,
+            risk_pct=row["risk_pct"] if "risk_pct" in keys else None,
             created_at=row["created_at"],
             updated_at=row["updated_at"],
         )

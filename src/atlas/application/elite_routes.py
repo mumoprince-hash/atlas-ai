@@ -440,6 +440,7 @@ def recommendations(
     refresh: bool = False,
     include_no_trade: bool = False,
     record: bool = True,
+    require_confluence: bool = False,
 ) -> dict:
     """What to trade right now, ranked, across every market with real data."""
     from atlas.application.api import app_state
@@ -455,6 +456,7 @@ def recommendations(
         max_notional=cash * rec_mod.RISK_HEADROOM,
         refresh=refresh,
         include_no_trade=include_no_trade,
+        require_confluence=require_confluence,
     )
     # Only live provider data is ever written to the prediction ledger.
     recorded = (
@@ -669,9 +671,13 @@ def create_demo_account(body: DemoAccountRequest) -> dict:
     return {"created": True, "reason": None, "account": _serialize_account(account)}
 
 
-@router.post("/demo/trade")
-def demo_trade(body: DemoTradeRequest) -> dict:
-    """Execute a demo trade that *requires* a live pre-trade read and RiskGate approval."""
+def run_demo_trade(body: DemoTradeRequest) -> dict:
+    """Execute a demo trade that *requires* a live pre-trade read and RiskGate approval.
+
+    Shared by the ``/elite/demo/trade`` route and by the alert sweep, so a fill
+    triggered by an alert goes through exactly the same live read, the same sizing
+    and the same RiskGate decision as a fill clicked in the UI.
+    """
     from atlas.application.api import app_state
     from atlas.markets import recommendations as rec_mod
     from atlas.markets import track_record as track_mod
@@ -856,6 +862,27 @@ def demo_trade(body: DemoTradeRequest) -> dict:
         pass
 
     refreshed = app_state.paper_engine.store.get_account(body.account_id)
+    if executed:
+        try:
+            from atlas.application import notifications as notify_mod
+
+            notify_mod.notify_fill(
+                {
+                    "account_id": body.account_id,
+                    "symbol": symbol,
+                    "side": order_side,
+                    "quantity": float(order.filled_quantity or quantity),
+                    "average_fill_price": (
+                        float(order.average_fill_price)
+                        if order.average_fill_price
+                        else levels["entry"]
+                    ),
+                    "reason": order.reject_reason or f"order {order.status.value.lower()}",
+                    "confidence": item["confidence"],
+                }
+            )
+        except Exception:  # noqa: BLE001 - a notification must never fail a fill
+            pass
     return {
         "executed": executed,
         "reason": order.reject_reason or f"order {order.status.value.lower()}",
@@ -864,6 +891,12 @@ def demo_trade(body: DemoTradeRequest) -> dict:
         "order": _serialize_paper_order(order),
         "account": _serialize_account(refreshed),
     }
+
+
+@router.post("/demo/trade")
+def demo_trade(body: DemoTradeRequest) -> dict:
+    """Execute a demo trade from a live recommendation (RiskGate authoritative)."""
+    return run_demo_trade(body)
 
 
 @router.get("/paper/{account_id}/positions")
@@ -978,4 +1011,72 @@ def paper_trades(account_id: str, limit: int = Query(100, ge=1, le=500)) -> dict
             }
             for t in trades
         ],
+    }
+
+
+# ---------------------------------------------------------------------------
+# Backtesting studio
+# ---------------------------------------------------------------------------
+@router.get("/backtest")
+def backtest(
+    samples: int = Query(120, ge=20, le=300),
+    account_id: str = "demo",
+    risk_pct: float | None = None,
+    refresh: bool = False,
+) -> dict:
+    """Replay the model over history with stop/target barriers and real sizing."""
+    from atlas.markets import backtest as backtest_mod
+
+    equity, account_risk, _cash = _account_risk(account_id)
+    return backtest_mod.run_cached(
+        samples=samples,
+        equity=equity,
+        risk_pct=float(risk_pct) if risk_pct is not None else account_risk,
+        refresh=refresh,
+    )
+
+
+# ---------------------------------------------------------------------------
+# Notifications
+# ---------------------------------------------------------------------------
+class NotificationTestRequest(BaseModel):
+    subject: str = "ATLAS test notification"
+    message: str = "If you can read this, the notification channel is wired up."
+
+
+@router.get("/notifications/status")
+def notifications_status() -> dict:
+    """Which outbound channels are configured (never echoes a secret)."""
+    from atlas.application import notifications as notify_mod
+
+    return {**notify_mod.status(), "last_sent": notify_mod.last_sent()}
+
+
+@router.post("/notifications/test")
+def notifications_test(body: NotificationTestRequest) -> dict:
+    """Send one test message to every configured channel."""
+    from atlas.application import notifications as notify_mod
+
+    return notify_mod.send("test", body.subject, body.message, {"test": True})
+
+
+@router.post("/notifications/ideas")
+def notifications_ideas(
+    min_confidence: float = Query(0.30, ge=0.0, le=1.0),
+    limit: int = Query(5, ge=1, le=20),
+    refresh: bool = False,
+) -> dict:
+    """Scan, then push the new high-confidence ideas to every configured channel."""
+    from atlas.application import notifications as notify_mod
+    from atlas.markets import recommendations as rec_mod
+
+    payload = rec_mod.recommend(limit=limit * 4, refresh=refresh)
+    result = notify_mod.notify_ideas(
+        payload["recommendations"], min_confidence=min_confidence, max_items=limit
+    )
+    return {
+        **result,
+        "generated_at": payload["generated_at"],
+        "scanned": payload["scanned"],
+        "actionable_count": payload["actionable_count"],
     }

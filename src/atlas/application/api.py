@@ -50,7 +50,7 @@ from atlas.application.auth import AuthenticatedUser, get_current_user
 from atlas.application.trader_profile import TraderProfileStore
 from atlas.application.drawing_store import DrawingStore
 from atlas.application.economic_calendar import EconomicCalendarStore
-from atlas.application.alert_store import AlertStore
+from atlas.application.alert_store import AlertStore, AlertStoreError
 from atlas.application.trade_journal import TradeJournalStore
 from atlas.config import read_dotenv
 from atlas.data.ingestion import MarketDataService
@@ -2157,9 +2157,29 @@ async def _health_broadcast_loop() -> None:
                 pass
 
 
+async def _alert_sweep_loop(interval_seconds: float) -> None:
+    """Opt-in background sweep so auto-trading alerts fire without a browser open.
+
+    Disabled unless ``ATLAS_ALERT_SWEEP_SECONDS`` is set: a background task that
+    places orders should be something an operator turned on, not a default.
+    """
+    while True:
+        await asyncio.sleep(interval_seconds)
+        try:
+            await asyncio.to_thread(sweep_alerts_for_owner, "default")
+        except Exception:  # noqa: BLE001 - a failed sweep must not kill the loop
+            continue
+
+
 @app.on_event("startup")
 async def _startup() -> None:
     asyncio.create_task(_health_broadcast_loop())
+    try:
+        _sweep_interval = float(os.environ.get("ATLAS_ALERT_SWEEP_SECONDS", "0") or 0)
+    except ValueError:
+        _sweep_interval = 0.0
+    if _sweep_interval > 0:
+        asyncio.create_task(_alert_sweep_loop(_sweep_interval))
 
 
 # ---------------------------------------------------------------------------
@@ -2681,11 +2701,23 @@ class PriceAlertCreate(BaseModel):
     asset_class: str
     direction: str  # "above" or "below"
     trigger_price: float
+    auto_trade: bool = False
+    account_id: str | None = None
+    risk_pct: float | None = None
 
 
 class PriceAlertUpdate(BaseModel):
     direction: str | None = None
     trigger_price: float | None = None
+    auto_trade: bool | None = None
+    account_id: str | None = None
+    risk_pct: float | None = None
+
+
+class PriceAlertAutoTradeRequest(BaseModel):
+    enabled: bool = True
+    account_id: str | None = None
+    risk_pct: float | None = None
 
 
 class PriceAlertResponse(BaseModel):
@@ -2698,6 +2730,9 @@ class PriceAlertResponse(BaseModel):
     trigger_price: float
     triggered: bool
     triggered_at: str | None
+    auto_trade: bool = False
+    account_id: str | None = None
+    risk_pct: float | None = None
     created_at: str
     updated_at: str
 
@@ -2731,6 +2766,9 @@ async def create_alert(request: PriceAlertCreate, user: AuthenticatedUser | None
         asset_class=request.asset_class,
         direction=request.direction,
         trigger_price=request.trigger_price,
+        auto_trade=request.auto_trade,
+        account_id=request.account_id,
+        risk_pct=request.risk_pct,
     )
     return PriceAlertResponse(**alert.to_dict())
 
@@ -2743,12 +2781,43 @@ async def update_alert(
 ) -> PriceAlertResponse:
     """Update an existing alert."""
     owner_id = _alert_owner_id(user)
-    alert = app_state.alert_store.update_alert(
-        alert_id=alert_id,
-        owner_id=owner_id,
-        direction=request.direction,
-        trigger_price=request.trigger_price,
-    )
+    try:
+        alert = app_state.alert_store.update_alert(
+            alert_id=alert_id,
+            owner_id=owner_id,
+            direction=request.direction,
+            trigger_price=request.trigger_price,
+            auto_trade=request.auto_trade,
+            account_id=request.account_id,
+            risk_pct=request.risk_pct,
+        )
+    except AlertStoreError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    return PriceAlertResponse(**alert.to_dict())
+
+
+@app.put("/alerts/{alert_id}/auto-trade", response_model=PriceAlertResponse)
+async def set_alert_auto_trade(
+    alert_id: str,
+    request: PriceAlertAutoTradeRequest,
+    user: AuthenticatedUser | None = Depends(get_current_user),
+) -> PriceAlertResponse:
+    """Turn an alert into a demo-trade trigger (or back into a plain alert).
+
+    Auto-trading does not bypass anything: when the level is crossed the sweep still
+    asks the live recommendation engine for a read and RiskGate still decides.
+    """
+    owner_id = _alert_owner_id(user)
+    try:
+        alert = app_state.alert_store.update_alert(
+            alert_id=alert_id,
+            owner_id=owner_id,
+            auto_trade=request.enabled,
+            account_id=request.account_id,
+            risk_pct=request.risk_pct,
+        )
+    except AlertStoreError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
     return PriceAlertResponse(**alert.to_dict())
 
 
@@ -2807,6 +2876,112 @@ async def check_alerts(user: AuthenticatedUser | None = Depends(get_current_user
                 newly_triggered.append(PriceAlertResponse(**updated.to_dict()))
 
     return newly_triggered
+
+
+def sweep_alerts_for_owner(
+    owner_id: str,
+    *,
+    account_id: str | None = None,
+    risk_pct: float | None = None,
+    refresh: bool = False,
+) -> dict[str, Any]:
+    """Check alerts against live closes, fire them, and auto-execute where enabled.
+
+    Prices come from the same candle feeds the recommendation engine scores, so an
+    alert cannot fire on a quote the model would never see. An auto-trading alert
+    still has to clear the live read and RiskGate; a crossed level alone never
+    places an order.
+    """
+    from atlas.application.elite_routes import DemoTradeRequest, run_demo_trade
+    from atlas.markets import recommendations as rec_mod
+
+    pending = app_state.alert_store.get_alerts(owner_id, triggered=False)
+    if not pending:
+        return {
+            "checked": 0,
+            "triggered": 0,
+            "executed": 0,
+            "results": [],
+            "skipped": [],
+        }
+
+    symbols = sorted({alert.symbol for alert in pending})
+    candles, failures = rec_mod.candles_by_symbol(symbols, refresh=refresh)
+    prices = {symbol: float(series[-1].close) for symbol, series in candles.items() if series}
+
+    results: list[dict[str, Any]] = []
+    triggered = executed = 0
+    for alert in pending:
+        price = prices.get(alert.symbol)
+        if price is None:
+            results.append(
+                {
+                    "alert_id": alert.alert_id,
+                    "symbol": alert.symbol,
+                    "status": "no_live_price",
+                    "auto_trade": alert.auto_trade,
+                    "reason": "no live price for this instrument right now",
+                }
+            )
+            continue
+        crossed = (alert.direction == "above" and price >= alert.trigger_price) or (
+            alert.direction == "below" and price <= alert.trigger_price
+        )
+        entry: dict[str, Any] = {
+            "alert_id": alert.alert_id,
+            "symbol": alert.symbol,
+            "direction": alert.direction,
+            "trigger_price": alert.trigger_price,
+            "price": price,
+            "auto_trade": alert.auto_trade,
+        }
+        if not crossed:
+            entry.update({"status": "watching", "reason": "level not reached"})
+            results.append(entry)
+            continue
+
+        app_state.alert_store.mark_triggered(alert.alert_id)
+        triggered += 1
+        entry["status"] = "triggered"
+        if alert.auto_trade:
+            trade = run_demo_trade(
+                DemoTradeRequest(
+                    account_id=account_id or alert.account_id or "demo",
+                    symbol=alert.symbol,
+                    risk_pct=risk_pct if risk_pct is not None else alert.risk_pct,
+                )
+            )
+            entry["status"] = "executed" if trade.get("executed") else "blocked"
+            entry["reason"] = trade.get("reason")
+            entry["risk"] = trade.get("risk")
+            entry["order"] = trade.get("order")
+            if trade.get("executed"):
+                executed += 1
+        else:
+            entry["reason"] = "alert fired (no auto-trade on this alert)"
+        results.append(entry)
+
+    return {
+        "checked": len(pending),
+        "triggered": triggered,
+        "executed": executed,
+        "results": results,
+        "skipped": failures,
+    }
+
+
+@app.post("/alerts/sweep", response_model=dict[str, Any])
+async def sweep_alerts(
+    account_id: str | None = None,
+    risk_pct: float | None = None,
+    refresh: bool = False,
+    user: AuthenticatedUser | None = Depends(get_current_user),
+) -> dict[str, Any]:
+    """Run one alert sweep for the current user (fires levels, executes auto-trades)."""
+    owner_id = _alert_owner_id(user)
+    return sweep_alerts_for_owner(
+        owner_id, account_id=account_id, risk_pct=risk_pct, refresh=refresh
+    )
 
 
 # ---------------------------------------------------------------------------

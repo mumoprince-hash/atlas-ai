@@ -324,6 +324,9 @@ export const api = {
       trigger_price: number;
       triggered: boolean;
       triggered_at: string | null;
+      auto_trade: boolean;
+      account_id: string | null;
+      risk_pct: number | null;
       created_at: string;
       updated_at: string;
     }>>(`/alerts${q ? "?" + q : ""}`);
@@ -334,6 +337,9 @@ export const api = {
     asset_class: string;
     direction: "above" | "below";
     trigger_price: number;
+    auto_trade?: boolean;
+    account_id?: string;
+    risk_pct?: number;
   }) =>
     apiRequest<{
       alert_id: string;
@@ -390,6 +396,48 @@ export const api = {
       created_at: string;
       updated_at: string;
     }>>("/alerts/check"),
+
+  // Alerts -> demo execution
+  setAlertAutoTrade: (
+    alertId: string,
+    payload: { enabled: boolean; account_id?: string; risk_pct?: number }
+  ) =>
+    apiRequest<{
+      alert_id: string;
+      symbol: string;
+      auto_trade: boolean;
+      account_id: string | null;
+      risk_pct: number | null;
+      triggered: boolean;
+    }>(`/alerts/${encodeURIComponent(alertId)}/auto-trade`, {
+      method: "PUT",
+      body: JSON.stringify(payload),
+    }),
+  sweepAlerts: (params?: { account_id?: string; risk_pct?: number; refresh?: boolean }) => {
+    const qs = new URLSearchParams();
+    if (params?.account_id) qs.set("account_id", params.account_id);
+    if (params?.risk_pct !== undefined) qs.set("risk_pct", String(params.risk_pct));
+    if (params?.refresh) qs.set("refresh", "true");
+    const q = qs.toString();
+    return apiRequest<{
+      checked: number;
+      triggered: number;
+      executed: number;
+      results: Array<{
+        alert_id: string;
+        symbol: string;
+        status: string;
+        direction?: string;
+        trigger_price?: number;
+        price?: number;
+        auto_trade?: boolean;
+        reason?: string | null;
+        risk?: { approved: boolean; reason: string; proposed_loss: number; max_allowed_loss: number } | null;
+        order?: DemoOrder | null;
+      }>;
+      skipped: SkippedInstrument[];
+    }>(`/alerts/sweep${q ? "?" + q : ""}`, { method: "POST" });
+  },
 
   // Risk
   getRiskReport: (accountId: string) =>
@@ -730,6 +778,7 @@ export const api = {
     refresh?: boolean;
     include_no_trade?: boolean;
     record?: boolean;
+    require_confluence?: boolean;
   }) => {
     const qs = new URLSearchParams();
     if (params?.asset_class) qs.set("asset_class", params.asset_class);
@@ -738,6 +787,7 @@ export const api = {
     if (params?.refresh) qs.set("refresh", "true");
     if (params?.include_no_trade) qs.set("include_no_trade", "true");
     if (params?.record === false) qs.set("record", "false");
+    if (params?.require_confluence) qs.set("require_confluence", "true");
     const q = qs.toString();
     return apiRequest<RecommendationsResponse>(`/elite/recommendations${q ? "?" + q : ""}`);
   },
@@ -756,6 +806,42 @@ export const api = {
     if (params?.resolve_pending === false) qs.set("resolve_pending", "false");
     const q = qs.toString();
     return apiRequest<TrackRecordResponse>(`/elite/track-record${q ? "?" + q : ""}`);
+  },
+
+  getBacktest: (params?: {
+    samples?: number;
+    account_id?: string;
+    risk_pct?: number;
+    refresh?: boolean;
+  }) => {
+    const qs = new URLSearchParams();
+    if (params?.samples !== undefined) qs.set("samples", String(params.samples));
+    if (params?.account_id) qs.set("account_id", params.account_id);
+    if (params?.risk_pct !== undefined) qs.set("risk_pct", String(params.risk_pct));
+    if (params?.refresh) qs.set("refresh", "true");
+    const q = qs.toString();
+    return apiRequest<BacktestResponse>(`/elite/backtest${q ? "?" + q : ""}`);
+  },
+
+  getNotificationStatus: () =>
+    apiRequest<NotificationStatusResponse>("/elite/notifications/status"),
+
+  testNotification: (payload?: { subject?: string; message?: string }) =>
+    apiRequest<NotificationDelivery>("/elite/notifications/test", {
+      method: "POST",
+      body: JSON.stringify(payload ?? {}),
+    }),
+
+  notifyIdeas: (params?: { min_confidence?: number; limit?: number; refresh?: boolean }) => {
+    const qs = new URLSearchParams();
+    if (params?.min_confidence !== undefined) qs.set("min_confidence", String(params.min_confidence));
+    if (params?.limit !== undefined) qs.set("limit", String(params.limit));
+    if (params?.refresh) qs.set("refresh", "true");
+    const q = qs.toString();
+    return apiRequest<NotificationDelivery & { items: number; scanned: number; actionable_count: number }>(
+      `/elite/notifications/ideas${q ? "?" + q : ""}`,
+      { method: "POST" }
+    );
   },
 
   getDemoAccounts: () =>
@@ -827,13 +913,29 @@ export type RecommendationSizing = {
   blocked_reason?: string | null;
 };
 
+export type ConfluenceBlock = {
+  available: boolean;
+  timeframe: string | null;
+  trend: "up" | "down" | "flat" | null;
+  agrees: boolean | null;
+  passed: boolean;
+  enforced?: boolean;
+  bars: number;
+  source: string | null;
+  slope_pct?: number | null;
+  reason: string;
+};
+
 export type Recommendation = {
   symbol: string;
   asset_class: string;
   timeframe: string;
   provider: string;
   side: "long" | "short" | "no_trade";
+  signal_side?: "long" | "short" | "no_trade";
   actionable: boolean;
+  blocked_by_confluence?: boolean;
+  confluence?: ConfluenceBlock | null;
   score: number;
   confidence: number;
   confidence_pct: number;
@@ -865,6 +967,8 @@ export type RecommendationsResponse = {
   scanned: number;
   count: number;
   actionable_count: number;
+  filtered_by_confluence?: number;
+  confluence?: { enabled: boolean; enforced?: boolean; rule: string; measured: number; blocked: number };
   providers: string[];
   equity: number;
   risk_pct: number;
@@ -906,9 +1010,138 @@ export type SelfVetResponse = {
     accuracy_pct: number | null;
     avg_return_pct: number | null;
   };
+  confluence?: {
+    rule: string;
+    measured_rows: number;
+    unmeasured_rows: number;
+    kept: SelfVetBand;
+    filtered: SelfVetBand;
+    accuracy_delta_vs_all_pct: number | null;
+    kept_vs_filtered_pct: number | null;
+    verdict: string;
+  };
+  by_side?: SelfVetBand[];
   by_confidence: SelfVetBand[];
   by_instrument: SelfVetInstrument[];
   skipped: SkippedInstrument[];
+};
+
+/* Backtesting studio */
+export type BacktestTrade = {
+  symbol: string;
+  asset_class: string;
+  side: "long" | "short";
+  opened_at: string;
+  closed_at: string;
+  entry: number;
+  exit: number;
+  stop: number;
+  target: number;
+  quantity: number;
+  outcome: "stop" | "target" | "horizon";
+  pnl: number;
+  return_pct: number;
+  r_multiple: number | null;
+  equity_after: number;
+};
+
+export type BacktestGroup = {
+  asset_class?: string;
+  side?: string;
+  outcome?: string;
+  trades: number;
+  wins: number;
+  win_rate_pct: number;
+  pnl: number;
+  avg_return_pct: number;
+};
+
+export type BacktestResponse = {
+  generated_at: string;
+  live: boolean;
+  window: {
+    samples_per_symbol: number;
+    test_points: number;
+    start?: string;
+    end?: string;
+    instruments?: number;
+  };
+  settings: {
+    starting_equity: number;
+    risk_pct: number;
+    stop_atr_multiple: number;
+    target_r_multiple: number;
+    refit_stride: number;
+    max_train_rows: number;
+    long_probability: number;
+    short_probability: number;
+  };
+  model: {
+    family: string;
+    walk_forward_folds: number;
+    neutral_skips?: number;
+    training_rows_last_fit: number;
+    per_class_models?: string[];
+    coefficients?: Record<string, number> | null;
+  };
+  stats: {
+    trades: number;
+    wins: number;
+    losses: number;
+    win_rate_pct: number | null;
+    final_equity: number;
+    total_return_pct: number;
+    avg_trade_pct: number | null;
+    avg_win_pct: number | null;
+    avg_loss_pct: number | null;
+    profit_factor: number | null;
+    expectancy_pct: number | null;
+    avg_r_multiple: number | null;
+    gross_profit: number;
+    gross_loss: number;
+  };
+  max_drawdown_pct: number;
+  buy_and_hold: {
+    instruments: number;
+    return_pct: number | null;
+    by_asset_class: Array<{ asset_class: string; instruments: number; return_pct: number }>;
+  };
+  edge_vs_buy_and_hold_pct?: number | null;
+  equity_curve: Array<{ timestamp: string; equity: number }>;
+  trades: BacktestTrade[];
+  by_asset_class: BacktestGroup[];
+  by_side: BacktestGroup[];
+  by_outcome: BacktestGroup[];
+  skipped: SkippedInstrument[];
+  notes: string[];
+};
+
+/* Notifications */
+export type NotificationChannel = {
+  channel: string;
+  configured: boolean;
+  detail: string;
+};
+
+export type NotificationStatusResponse = {
+  generated_at: string;
+  configured_channels: string[];
+  configured_count: number;
+  channels: NotificationChannel[];
+  note: string;
+  last_sent: Record<string, string>;
+};
+
+export type NotificationDelivery = {
+  event: string;
+  attempted: string[];
+  delivered: string[];
+  failed: Array<{ channel: string; reason: string }>;
+  configured_count: number;
+  detail: string | null;
+  items?: number;
+  skipped?: number;
+  reason?: string;
 };
 
 export type PredictionRow = {

@@ -16,6 +16,9 @@ type Alert = {
   trigger_price: number;
   triggered: boolean;
   triggered_at: string | null;
+  auto_trade: boolean;
+  account_id: string | null;
+  risk_pct: number | null;
   created_at: string;
   updated_at: string;
 };
@@ -34,9 +37,18 @@ export function AlertsPage() {
     asset_class: "crypto",
     direction: "above" as "above" | "below",
     trigger_price: "",
+    auto_trade: false,
+    account_id: "demo",
   });
   const [creating, setCreating] = useState(false);
   const [deleting, setDeleting] = useState<Set<string>>(new Set());
+  const [sweeping, setSweeping] = useState(false);
+  const [sweepResult, setSweepResult] = useState<{
+    checked: number;
+    triggered: number;
+    executed: number;
+    results: Array<{ alert_id: string; symbol: string; status: string; reason?: string | null }>;
+  } | null>(null);
   const intervalRef = useRef<number | null>(null);
 
   const load = useCallback(async () => {
@@ -95,6 +107,8 @@ export function AlertsPage() {
         asset_class: newAlert.asset_class,
         direction: newAlert.direction,
         trigger_price: parseFloat(newAlert.trigger_price),
+        auto_trade: newAlert.auto_trade,
+        account_id: newAlert.auto_trade ? newAlert.account_id : undefined,
       });
       setAlerts((prev) => [res as Alert, ...prev]);
       setNewAlert({
@@ -103,6 +117,8 @@ export function AlertsPage() {
         asset_class: "crypto",
         direction: "above",
         trigger_price: "",
+        auto_trade: false,
+        account_id: "demo",
       });
     } catch (e: any) {
       setError(e?.message || "Failed to create alert.");
@@ -130,14 +146,56 @@ export function AlertsPage() {
   const activeAlerts = alerts.filter((a) => !a.triggered);
   const triggeredAlerts = alerts.filter((a) => a.triggered);
 
+  const toggleAutoTrade = async (alert: Alert) => {
+    try {
+      const res = await api.setAlertAutoTrade(alert.alert_id, {
+        enabled: !alert.auto_trade,
+        account_id: alert.account_id ?? "demo",
+        risk_pct: alert.risk_pct ?? undefined,
+      });
+      setAlerts((prev) =>
+        prev.map((a) =>
+          a.alert_id === alert.alert_id
+            ? { ...a, auto_trade: res.auto_trade, account_id: res.account_id, risk_pct: res.risk_pct }
+            : a
+        )
+      );
+    } catch (e: any) {
+      setError(e?.message || "Could not change auto-trade on this alert.");
+    }
+  };
+
+  const sweep = async () => {
+    setSweeping(true);
+    setError(null);
+    try {
+      const res = await api.sweepAlerts({ account_id: "demo" });
+      setSweepResult(res);
+      await load();
+    } catch (e: any) {
+      setError(e?.message || "Alert sweep failed.");
+    } finally {
+      setSweeping(false);
+    }
+  };
+
   return (
     <div className="space-y-6">
       <PageHeader
         eyebrow="Alerts"
         title="Price Alerts"
-        description="Get notified when a market price crosses your trigger level. Alerts are checked automatically every 30 seconds."
+        description="Get notified when a market price crosses your trigger level. Alerts are checked automatically every 30 seconds; an alert with auto-trade on also opens a demo trade, but only after the live read and RiskGate both approve it."
         actions={
           <div className="flex items-center gap-2">
+            <button
+              onClick={() => void sweep()}
+              disabled={sweeping}
+              className="inline-flex h-9 items-center gap-1 rounded-lg border border-electric-blue/40 bg-electric-blue/[0.10] px-2 text-[10px] text-foreground disabled:opacity-50"
+              title="Check every alert against live closes and execute auto-trade alerts"
+            >
+              <RefreshCw size={14} className={sweeping ? "animate-spin" : ""} />
+              Sweep &amp; execute
+            </button>
             <button
               onClick={() => void checkAlerts()}
               disabled={checking}
@@ -149,6 +207,30 @@ export function AlertsPage() {
           </div>
         }
       />
+
+      {sweepResult && (
+        <Panel className="p-4">
+          <div className="flex flex-wrap items-center gap-3 text-xs text-muted-foreground">
+            <span className="text-sm font-semibold text-foreground">Sweep result</span>
+            <span>{sweepResult.checked} checked</span>
+            <span>{sweepResult.triggered} triggered</span>
+            <span>{sweepResult.executed} executed</span>
+          </div>
+          {sweepResult.results.filter((r) => r.status !== "watching").length > 0 && (
+            <ul className="mt-2 space-y-1">
+              {sweepResult.results
+                .filter((r) => r.status !== "watching")
+                .map((r) => (
+                  <li key={r.alert_id} className="flex flex-wrap items-center gap-2 text-[11px] text-muted-foreground">
+                    <span className="font-medium text-foreground">{r.symbol}</span>
+                    <span className="uppercase tracking-wide">{r.status.replace(/_/g, " ")}</span>
+                    {r.reason && <span>— {r.reason}</span>}
+                  </li>
+                ))}
+            </ul>
+          )}
+        </Panel>
+      )}
 
       {error && <div className="rounded-lg border border-red-500/30 bg-red-500/[0.10] px-3 py-2 text-sm text-red-200">{error}</div>}
 
@@ -202,9 +284,25 @@ export function AlertsPage() {
                           <span className="text-muted-foreground">Trigger at </span>
                           <span className="font-mono text-slate-200">{a.trigger_price}</span>
                           <span className="ml-2 text-[10px] text-muted-foreground">Created {new Date(a.created_at).toLocaleDateString()}</span>
+                          {a.auto_trade && (
+                            <span className="ml-2 inline-flex items-center rounded-full border border-electric-blue/40 px-2 py-0.5 text-[10px] font-semibold text-electric-blue">
+                              auto-trade → {a.account_id ?? "demo"}
+                            </span>
+                          )}
                         </div>
                       </div>
                       <div className="flex items-end gap-2">
+                        <button
+                          onClick={() => void toggleAutoTrade(a)}
+                          className={`h-8 rounded-lg border px-2 text-[10px] ${
+                            a.auto_trade
+                              ? "border-electric-blue/40 bg-electric-blue/[0.10] text-electric-blue"
+                              : "border-white/[0.08] text-muted-foreground hover:bg-white/[0.04]"
+                          }`}
+                          title="When this alert fires, open a demo trade that must still pass the live read and RiskGate"
+                        >
+                          {a.auto_trade ? "Auto-trade on" : "Auto-trade off"}
+                        </button>
                         <button
                           onClick={() => handleDelete(a.alert_id)}
                           disabled={deleting.has(a.alert_id)}
@@ -329,6 +427,27 @@ export function AlertsPage() {
               placeholder="e.g. 50000"
             />
           </div>
+          <div className="col-span-2 sm:col-span-1">
+            <Label>On trigger</Label>
+            <label className="flex h-10 items-center gap-2 rounded-xl border border-white/[0.08] bg-[#0f1623] px-3 text-xs text-foreground">
+              <input
+                type="checkbox"
+                checked={newAlert.auto_trade}
+                onChange={(e) => setNewAlert({ ...newAlert, auto_trade: e.target.checked })}
+              />
+              Place a demo trade (needs the live read + RiskGate)
+            </label>
+          </div>
+          {newAlert.auto_trade && (
+            <div className="col-span-2 sm:col-span-1">
+              <Label>Demo account</Label>
+              <Input
+                value={newAlert.account_id}
+                onChange={(e) => setNewAlert({ ...newAlert, account_id: e.target.value })}
+                placeholder="demo"
+              />
+            </div>
+          )}
           <div className="col-span-2">
             <button
               type="submit"

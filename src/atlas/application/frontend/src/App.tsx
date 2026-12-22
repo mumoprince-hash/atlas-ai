@@ -20,6 +20,7 @@ import { ScreenerPage } from "./pages/ScreenerPage";
 import { AgentAssistantPage } from "./pages/AgentAssistantPage";
 import { TerminalOverviewPage } from "./pages/TerminalOverviewPage";
 import { TradeIdeasPage } from "./pages/TradeIdeasPage";
+import { BacktestPage } from "./pages/BacktestPage";
 import { TrackRecordPage } from "./pages/TrackRecordPage";
 import { ExecutionMonitorPage } from "./pages/ExecutionMonitorPage";
 import { InfrastructurePage } from "./pages/InfrastructurePage";
@@ -54,6 +55,7 @@ function AppShell() {
                     <Route path="/risk" element={<RiskCommandPage />} />
                     <Route path="/trade" element={<TradeDeskPage />} />
                     <Route path="/ideas" element={<TradeIdeasPage />} />
+                    <Route path="/backtest" element={<BacktestPage />} />
                     <Route path="/track-record" element={<TrackRecordPage />} />
                     <Route path="/screener" element={<ScreenerPage />} />
                     <Route path="/agent" element={<AgentAssistantPage />} />

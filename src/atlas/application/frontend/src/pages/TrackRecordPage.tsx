@@ -162,6 +162,38 @@ export function TrackRecordPage() {
               ))}
             </div>
 
+            {selfVet.confluence && (
+              <div className="rounded-xl border border-white/[0.06] bg-white/[0.02] p-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="text-[10px] uppercase tracking-[0.12em] text-muted-foreground">
+                    Multi-timeframe confluence ({selfVet.confluence.rule})
+                  </div>
+                  <Badge variant={selfVet.confluence.accuracy_delta_vs_all_pct !== null && selfVet.confluence.accuracy_delta_vs_all_pct > 0 ? "success" : "warning"}>
+                    {selfVet.confluence.accuracy_delta_vs_all_pct === null
+                      ? "not measurable"
+                      : `${selfVet.confluence.accuracy_delta_vs_all_pct > 0 ? "+" : ""}${selfVet.confluence.accuracy_delta_vs_all_pct.toFixed(1)} pp`}
+                  </Badge>
+                </div>
+                <div className="mt-2 grid grid-cols-1 gap-2 text-xs md:grid-cols-3">
+                  <div>
+                    <span className="text-muted-foreground">Kept by the filter: </span>
+                    <span className="mono">{pct(selfVet.confluence.kept.accuracy_pct)}</span>
+                    <span className="text-muted-foreground"> ({selfVet.confluence.kept.samples} calls)</span>
+                  </div>
+                  <div>
+                    <span className="text-muted-foreground">Filtered out: </span>
+                    <span className="mono">{pct(selfVet.confluence.filtered.accuracy_pct)}</span>
+                    <span className="text-muted-foreground"> ({selfVet.confluence.filtered.samples} calls)</span>
+                  </div>
+                  <div>
+                    <span className="text-muted-foreground">Unmeasured rows: </span>
+                    <span className="mono">{selfVet.confluence.unmeasured_rows}</span>
+                  </div>
+                </div>
+                <p className="mt-2 text-[11px] text-muted-foreground">{selfVet.confluence.verdict}</p>
+              </div>
+            )}
+
             {selfVet.by_instrument.length === 0 ? (
               <EmptyState title="No history graded" description="The model stayed neutral across the window or no provider returned candles." />
             ) : (

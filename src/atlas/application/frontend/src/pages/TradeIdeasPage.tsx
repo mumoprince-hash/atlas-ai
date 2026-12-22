@@ -40,6 +40,7 @@ export function TradeIdeasPage() {
   const [busySymbol, setBusySymbol] = useState<string | null>(null);
   const [result, setResult] = useState<DemoTradeResponse | null>(null);
   const [showSkipped, setShowSkipped] = useState(false);
+  const [requireConfluence, setRequireConfluence] = useState(false);
 
   const loadAccounts = useCallback(async () => {
     try {
@@ -60,6 +61,7 @@ export function TradeIdeasPage() {
           limit: 25,
           account_id: accountId,
           refresh,
+          require_confluence: requireConfluence,
         });
         setData(res);
       } catch (e: any) {
@@ -68,7 +70,7 @@ export function TradeIdeasPage() {
         setLoading(false);
       }
     },
-    [accountId, market]
+    [accountId, market, requireConfluence]
   );
 
   useEffect(() => {
@@ -131,6 +133,14 @@ export function TradeIdeasPage() {
             <Button variant="secondary" size="md" onClick={() => void load(true)} disabled={loading}>
               <RefreshCw size={15} className={loading ? "animate-spin" : ""} /> Rescan
             </Button>
+            <Button
+              variant={requireConfluence ? "primary" : "secondary"}
+              size="md"
+              onClick={() => setRequireConfluence((v) => !v)}
+              title="Only show ideas the higher timeframe confirms. Measured on the Track Record page: this filter has not improved accuracy, so it is off by default."
+            >
+              MTF filter {requireConfluence ? "on" : "off"}
+            </Button>
           </div>
         }
       />
@@ -140,7 +150,17 @@ export function TradeIdeasPage() {
       {/* Summary */}
       <div className="grid grid-cols-2 gap-3 md:grid-cols-4">
         <SummaryTile label="Markets scanned" value={data ? `${data.scanned}/${data.universe_size}` : "—"} hint={data?.providers.join(" · ")} />
-        <SummaryTile label="Actionable ideas" value={data ? String(data.actionable_count) : "—"} hint="score outside the neutral band" />
+        <SummaryTile
+          label="Actionable ideas"
+          value={data ? String(data.actionable_count) : "—"}
+          hint={
+            data
+              ? data.confluence?.enforced
+                ? `${data.filtered_by_confluence ?? 0} blocked by the MTF filter`
+                : `${data.confluence?.measured ?? 0} higher-timeframe reads, advisory`
+              : "score outside the neutral band"
+          }
+        />
         <SummaryTile
           label="Demo equity"
           value={activeAccount ? `$${activeAccount.total_equity.toLocaleString(undefined, { maximumFractionDigits: 2 })}` : "no account"}
@@ -270,6 +290,11 @@ function IdeaCard({
             </Badge>
             <Badge variant="outline">{idea.asset_class}</Badge>
             <Badge variant="outline">{idea.timeframe}</Badge>
+            {idea.confluence?.available && (
+              <Badge variant={idea.confluence.passed ? "success" : "outline"}>
+                {idea.confluence.timeframe} {idea.confluence.trend}
+              </Badge>
+            )}
           </div>
           <div className="mt-1 text-[11px] text-muted-foreground">
             {idea.provider} · {idea.candles} candles · horizon {idea.horizon_bars} bars
@@ -302,6 +327,26 @@ function IdeaCard({
             </li>
           ))}
         </ul>
+      )}
+
+      {idea.confluence?.available && (
+        <div className="flex items-start gap-2 rounded-lg border border-white/[0.06] bg-white/[0.02] px-3 py-2 text-[11px] text-muted-foreground">
+          <Badge
+            variant={
+              idea.confluence.passed
+                ? "success"
+                : idea.confluence.enforced
+                  ? "destructive"
+                  : "outline"
+            }
+          >
+            {idea.confluence.timeframe} {idea.confluence.trend}
+          </Badge>
+          <span>
+            {idea.confluence.reason}
+            {!idea.confluence.enforced && " (advisory — the filter is off)"}
+          </span>
+        </div>
       )}
 
       <div className="flex flex-wrap items-center justify-between gap-3 border-t border-white/[0.06] pt-3">

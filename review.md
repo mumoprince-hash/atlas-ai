@@ -214,4 +214,57 @@ Two of the three asks in this round are implemented and verified; the third
   is the honest representation, not a defect.
 
 
+---
+
+## 11. Studio features pass (2026-12-22, fifth)
+
+Four platform gaps were filled: a backtesting studio, multi-timeframe confluence,
+alerts that can execute through RiskGate, and outbound notifications. Every number
+below was produced by the running system, including the one that says a requested
+feature does not help.
+
+| Feature | Implementation | Measured result |
+|---|---|---|
+| Backtesting studio | `atlas/markets/backtest.py` replays the same walk-forward model with ATR stop/target barriers (`_barrier_exit`), the live `size_position` risk budget, one position per instrument at a time, compounding equity, max drawdown, per-class / per-side / per-exit breakdowns and an equal-weight buy-and-hold benchmark over the identical window. `GET /elite/backtest`, page at `/backtest` | `/elite/backtest?samples=120` → 4,200 test points, 35 instruments, **847 trades, 46.75 % win rate, −6.59 % return, max drawdown −30.19 %** vs buy-and-hold **−0.18 %** (edge −6.41 pp). Reported as a loss, not smoothed |
+| Multi-timeframe confluence | Confirming series per instrument (1h→1d, 1d→1w) fetched from the provider natively and resampled locally when it cannot serve the interval; causal EMA10/EMA30 + 5-bar slope read at each decision bar. Every idea now carries a `confluence` block; enforcement is an explicit switch (`require_confluence`, UI "MTF filter") | `/elite/self-vet?samples=40` now returns a `confluence` block: kept-by-filter **41.18 %** (102 calls) vs filtered-out **59.18 %** (610 calls), delta **−15.42 pp**, verdict *"confluence filter did not raise out-of-sample accuracy on this window"*. The gate therefore ships **off by default** and the baseline stays at **56.6 %** (712 calls) |
+| Alerts → demo execution | `AlertStore` schema v2 (`auto_trade`, `account_id`, `risk_pct`) with an in-place migration for existing databases; `PUT /alerts/{id}/auto-trade`; `POST /alerts/sweep` prices every pending alert from the same candle feeds the model scores and executes through `run_demo_trade` (live read → `size_position` → `RiskGate` → paper engine). Optional background loop via `ATLAS_ALERT_SWEEP_SECONDS` (off unless set) | Tests cover the migration, the toggle round-trip, a fired alert that does *not* trade, and a missing-price path. An auto-trading alert cannot place an order on the crossing alone: `/elite/demo/trade` still returns `blocked` when the read is neutral |
+| Notifications | `atlas/application/notifications.py`: webhook (JSON POST), Telegram, SMTP, all env-gated, 10 s timeout, best-effort and never allowed to fail a fill. `GET /elite/notifications/status`, `POST /elite/notifications/test`, `POST /elite/notifications/ideas` (deduped per symbol/side/candle). Demo fills notify from `run_demo_trade` | Live status → `configured_count: 0`, *"No notification channel is configured; ideas and fills stay in the app."* Nothing pretends to have been sent, and no secret is echoed back |
+
+**Verification (this pass)**
+
+- Backend: `pytest -q` → 1,078 passed, 3 skipped (18 new tests in
+  `tests/test_m47_studio_features.py` cover barriers, drawdown, resampling,
+  confluence gating on/off, the notification channels and the alert sweep). An
+  injected candle getter is detected and the confirming-timeframe fetch is skipped,
+  so the suite never opens a socket for confluence.
+- Frontend: `npm run build` exit 0 (`tsc -b` clean); the new `/backtest` page and
+  the MTF toggle are in the build.
+- Live endpoints: `/elite/recommendations` (advisory: 35 confluence reads, 0
+  blocked; `require_confluence=true`: 22 blocked, 3 confirmed ideas left),
+  `/elite/self-vet?samples=40` (56.6 %, 712 calls, confluence delta −15.42 pp),
+  `/elite/backtest?samples=120` (847 trades, −6.59 %, DD −30.19 %),
+  `/elite/notifications/status` (0 configured), `/alerts/sweep` (wired through the
+  same RiskGate path as a clicked trade).
+
+**Honest limits**
+
+- The confluence measurement is the important negative result of this pass. On the
+  current window a higher-timeframe agreement filter *selected worse trades*
+  (−15.42 pp), because a 1-day/1-week trend has little information about a
+  6-bar horizon and "flat" dominates the read. It is shipped as a reported signal
+  with an explicit switch rather than as a silent default, and the number is shown
+  on Track Record instead of being buried.
+- The backtest is negative (−6.59 %, DD −30.19 %) at a 0.5 % risk budget. Fees,
+  slippage and funding are not modelled, so live results would be worse, not
+  better. Barrier resolution also assumes the stop was hit first when a single bar
+  spans both levels.
+- Auto-execution is demo-only and remains subordinate to the same live read and
+  RiskGate as a manual trade; it cannot open a position the model would not sign
+  off on. The background sweep is disabled unless an operator sets
+  `ATLAS_ALERT_SWEEP_SECONDS`.
+- Notifications are functional but unconfigured in this environment, so the only
+  exercised path is the honest "nothing configured" response plus stubbed channel
+  delivery in tests.
+
+
 
