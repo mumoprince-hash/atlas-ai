@@ -2,14 +2,24 @@ services:
   - type: web
     name: atlas-ai
     runtime: docker
-    plan: free
+    # Always-on instance so the autopilot keeps trading 24/7 without the
+    # user's laptop. Free instances sleep and would pause the bot.
+    plan: basic
     healthCheckPath: /health
     envVars:
+      - key: ATLAS_AUTH_DISABLED
+        value: "1"
+      - key: ATLAS_AUTOPILOT_ENABLED
+        value: "1"
+      - key: ATLAS_AUTOPILOT_INTERVAL_SECONDS
+        value: "1800"
+      - key: ATLAS_AUTH
+        value: "disabled"
+      - key: CORS_ORIGINS
+        sync: false
       - key: SUPABASE_URL
         sync: false
       - key: SUPABASE_ANON_KEY
-        sync: false
-      - key: CORS_ORIGINS
         sync: false
       - key: VITE_SUPABASE_URL
         sync: false
@@ -17,3 +27,27 @@ services:
         sync: false
       - key: VITE_API_BASE
         value: ""
+      # Email (SMTP) trade alerts + daily digest. Set these in the Render
+      # dashboard; they are never committed.
+      - key: ATLAS_SMTP_HOST
+        sync: false
+      - key: ATLAS_SMTP_PORT
+        sync: false
+      - key: ATLAS_SMTP_USER
+        sync: false
+      - key: ATLAS_SMTP_PASSWORD
+        sync: false
+      - key: ATLAS_SMTP_FROM
+        sync: false
+      - key: ATLAS_NOTIFY_EMAIL_TO
+        sync: false
+      # Kraken live-trading path. Left unset/disabled by default; the bot
+      # trades demo until the user deliberately enables live flags.
+      - key: ATLAS_LIVE_ENABLED
+        value: "0"
+      - key: ATLAS_LIVE_BROKER
+        value: ""
+      - key: ATLAS_KRAKEN_API_KEY
+        sync: false
+      - key: ATLAS_KRAKEN_API_SECRET
+        sync: false

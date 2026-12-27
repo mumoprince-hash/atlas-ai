@@ -118,6 +118,42 @@ def broker_status() -> dict:
 
 
 # ---------------------------------------------------------------------------
+# Live-trading gate: demo (paper) by default; Kraken only behind explicit flags.
+# ---------------------------------------------------------------------------
+@dataclass(frozen=True)
+class RoutingDecision:
+    route: str            # "paper" | "kraken"
+    live_enabled: bool
+    broker_requested: str | None
+    reason: str
+
+
+def decide_order_routing(*, live_broker_override: str | None = None) -> RoutingDecision:
+    """Decide whether an order goes to the paper engine or a live broker.
+
+    Default deployment routes everything to ``paper``. A live Kraken order is
+    only permitted when ALL of the following are set (env or override):
+
+    - ``ATLAS_LIVE_ENABLED=1``
+    - ``ATLAS_LIVE_BROKER=kraken`` (or the caller passes ``live_broker_override="kraken"``)
+
+    RiskGate approval is still applied downstream by ``submit_through_riskgate``;
+    this gate only chooses the venue. No real order is placed unless this
+    returns ``route == "kraken"``.
+    """
+    import os
+
+    live_enabled = os.environ.get("ATLAS_LIVE_ENABLED", "0").strip().lower() in {"1", "true", "yes", "on"}
+    broker = (live_broker_override or os.environ.get("ATLAS_LIVE_BROKER", "")).strip().lower() or None
+
+    if not live_enabled:
+        return RoutingDecision("paper", False, broker, "live trading disabled (ATLAS_LIVE_ENABLED not set)")
+    if broker != "kraken":
+        return RoutingDecision("paper", True, broker, "live enabled but broker not kraken; routing to paper")
+    return RoutingDecision("kraken", True, broker, "live kraken route authorized by flags")
+
+
+# ---------------------------------------------------------------------------
 # Task 18: RiskGate-enforced sandbox submission
 # ---------------------------------------------------------------------------
 @dataclass

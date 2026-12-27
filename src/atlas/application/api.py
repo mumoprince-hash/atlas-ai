@@ -46,6 +46,7 @@ from atlas.analytics.evidence import (
 )
 from atlas.analytics.unified import UnifiedAnalyticsEngine
 from atlas.application.analysis_scheduler import AnalysisScheduler
+from atlas.application.autopilot import Autopilot, AutopilotConfig, BotLedger
 from atlas.application.auth import AuthenticatedUser, get_current_user
 from atlas.application.trader_profile import TraderProfileStore
 from atlas.application.drawing_store import DrawingStore
@@ -207,6 +208,10 @@ analysis_scheduler = AnalysisScheduler(
     paper_engine=app_state.paper_engine,
 )
 
+# Autopilot: the always-on autonomous demo-trading bot.
+autopilot_ledger = BotLedger(DATA_DIR / "paper" / "bot_runs.db")
+autopilot = Autopilot(autopilot_ledger, AutopilotConfig())
+
 
 # ---------------------------------------------------------------------------
 # Application lifespan: start/stop the background scheduler.
@@ -218,9 +223,11 @@ from contextlib import asynccontextmanager
 async def lifespan(app: FastAPI):
     app_state.ensure_bootstrap_accounts()
     await analysis_scheduler.start()
+    await autopilot.start()
     try:
         yield
     finally:
+        await autopilot.stop()
         await analysis_scheduler.stop()
 
 
@@ -3125,6 +3132,48 @@ async def delete_journal_entry(
 
 
 # ---------------------------------------------------------------------------
+# Autopilot: always-on autonomous demo-trading bot control (must be defined
+# BEFORE the SPA catch-all below, otherwise these routes fall through to the
+# frontend index.html).
+# ---------------------------------------------------------------------------
+
+@app.get("/autopilot/status")
+async def autopilot_status() -> dict[str, Any]:
+    """Return the autopilot engine status."""
+    return autopilot.status()
+
+
+@app.post("/autopilot/start")
+async def autopilot_start() -> dict[str, Any]:
+    """Start the autopilot background loop."""
+    return await autopilot.start()
+
+
+@app.post("/autopilot/stop")
+async def autopilot_stop() -> dict[str, Any]:
+    """Stop the autopilot background loop."""
+    return await autopilot.stop()
+
+
+@app.post("/autopilot/cycle")
+async def autopilot_cycle() -> dict[str, Any]:
+    """Run one autonomous cycle immediately (manual trigger / tests)."""
+    return await autopilot.run_cycle()
+
+
+@app.get("/autopilot/history")
+async def autopilot_history(limit: int = 200) -> dict[str, Any]:
+    """Cycle log + per-decision ledger."""
+    return autopilot.ledger.history(limit=limit)
+
+
+@app.get("/autopilot/performance")
+async def autopilot_performance() -> dict[str, Any]:
+    """Per-symbol closed-trade performance (sample size, win rate, expectancy)."""
+    return autopilot.performance()
+
+
+# ---------------------------------------------------------------------------
 # Static file serving for frontend
 # ---------------------------------------------------------------------------
 
@@ -3155,6 +3204,7 @@ async def spa_fallback(full_path: str):
         "/risk",
         "/analytics",
         "/ws",
+        "/autopilot",
         "/openapi",
         "/docs",
         "/redoc",

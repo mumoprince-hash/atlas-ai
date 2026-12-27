@@ -442,8 +442,14 @@ def recommendations(
     include_no_trade: bool = False,
     record: bool = True,
     require_confluence: bool = False,
+    personalized: bool = False,
 ) -> dict:
-    """What to trade right now, ranked, across every market with real data."""
+    """What to trade right now, ranked, across every market with real data.
+
+    When ``personalized=1`` the feed is filtered by the caller's TraderProfile:
+    only symbols whose asset_class is in the profile's ``markets`` (and, when the
+    profile lists explicit instruments, only those instruments) are returned.
+    """
     from atlas.application.api import app_state
     from atlas.markets import recommendations as rec_mod
     from atlas.markets import track_record as track_mod
@@ -467,6 +473,27 @@ def recommendations(
     )
     payload["recorded_predictions"] = recorded
     payload["account_id"] = account_id
+
+    if personalized:
+        profile = app_state.trader_profile_store.get_or_create("default")
+        markets = set(profile.markets or [])
+        instruments = set(profile.instruments or [])
+        before = len(payload["recommendations"])
+
+        def _keep(item: dict) -> bool:
+            if markets and item.get("asset_class") not in markets:
+                return False
+            if instruments and item.get("symbol") not in instruments:
+                return False
+            return True
+
+        payload["recommendations"] = [i for i in payload["recommendations"] if _keep(i)]
+        payload["personalized"] = True
+        payload["profile"] = {
+            "markets": sorted(markets),
+            "instruments": sorted(instruments),
+        }
+        payload["filtered_from"] = before
     return payload
 
 
