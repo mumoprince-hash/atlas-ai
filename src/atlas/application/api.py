@@ -3211,10 +3211,17 @@ async def spa_fallback(full_path: str):
         "/favicon.ico",
     )
 
-    # If this looks like an API route but wasn't matched above, return 404
+    # If this looks like an API route but wasn't matched above, return 404.
+    # Exception: the bare top-level page routes (e.g. "/autopilot") are
+    # frontend client-side routes, not API endpoints, so they must fall
+    # through to index.html. Only sub-paths like "/autopilot/status" 404.
     request_path = "/" + full_path.lstrip("/")
-    if any(request_path == p or request_path.startswith(p + "/") for p in api_prefixes):
-        raise HTTPException(status_code=404, detail="Not Found")
+    page_routes = {"/autopilot"}
+    for prefix in api_prefixes:
+        if request_path == prefix and request_path in page_routes:
+            continue  # serve the SPA shell for frontend page routes
+        if request_path == prefix or request_path.startswith(prefix + "/"):
+            raise HTTPException(status_code=404, detail="Not Found")
 
     # Serve the frontend index.html for SPA routing
     index_path = _frontend_dist / "index.html"
