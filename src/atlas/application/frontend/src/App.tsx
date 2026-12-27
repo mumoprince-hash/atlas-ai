@@ -6,6 +6,7 @@ import { ProtectedRoute } from "./components/ProtectedRoute";
 import { AppStateProvider } from "./store";
 import { AuthProvider } from "./contexts/AuthContext";
 import { CommandCenterPage } from "./pages/CommandCenterPage";
+import { AutopilotPage } from "./pages/AutopilotPage";
 import { MarketObservatoryPage } from "./pages/MarketObservatoryPage";
 import { AiIntelligencePage } from "./pages/AiIntelligencePage";
 import { OpportunityScannerPage } from "./pages/OpportunityScannerPage";
@@ -44,6 +45,7 @@ function AppShell() {
                 <div className="mx-auto w-full max-w-[1680px] fade-up">
                   <Routes>
                     <Route path="/" element={<CommandCenterPage />} />
+                    <Route path="/autopilot" element={<AutopilotPage />} />
                     <Route path="/market" element={<MarketObservatoryPage />} />
                     <Route path="/ai" element={<AiIntelligencePage />} />
                     <Route path="/opportunities" element={<OpportunityScannerPage />} />

@@ -890,6 +890,23 @@ export const api = {
       `/elite/paper/${encodeURIComponent(accountId)}/positions/${encodeURIComponent(positionId)}/close`,
       { method: "POST" }
     ),
+
+  // ----------------------------------------------------------------------
+  // Autopilot: always-on autonomous demo-trading bot
+  // ----------------------------------------------------------------------
+  getAutopilotStatus: () => apiRequest<AutopilotStatus>("/autopilot/status"),
+  startAutopilot: () =>
+    apiRequest<AutopilotStatus & { started?: boolean; reason?: string }>("/autopilot/start", { method: "POST" }),
+  stopAutopilot: () => apiRequest<AutopilotStatus>("/autopilot/stop", { method: "POST" }),
+  runAutopilotCycle: () =>
+    apiRequest<{ cycle_id: string; status: string; opened: number; blocked: number; open_positions: number; kill_active: boolean; equity: number }>(
+      "/autopilot/cycle",
+      { method: "POST" }
+    ),
+  getAutopilotHistory: (limit = 200) =>
+    apiRequest<{ cycles: AutopilotCycle[]; decisions: AutopilotDecision[] }>(`/autopilot/history?limit=${limit}`),
+  getAutopilotPerformance: () =>
+    apiRequest<{ account_id: string; symbols: AutopilotSymbolPerformance[] }>("/autopilot/performance"),
 };
 
 /* ------------------------------------------------------------------ */
@@ -1307,3 +1324,63 @@ export async function* streamAgent(
     }
   }
 }
+
+/* ------------------------------------------------------------------ */
+/* Autopilot types                                                     */
+/* ------------------------------------------------------------------ */
+export type AutopilotStatus = {
+  running: boolean;
+  enabled: boolean;
+  account_id: string;
+  interval_seconds: number;
+  min_confidence: number;
+  per_instrument_cap: number;
+  max_concurrent_positions: number;
+  risk_pct: number;
+  daily_drawdown_pct: number;
+  kill_active: boolean;
+  session_peak_equity: number | null;
+  cycles_run: number;
+  cycles_ok: number;
+  cycles_failed: number;
+  last_cycle: string | null;
+  last_error: string | null;
+};
+
+export type AutopilotCycle = {
+  cycle_id: string;
+  started_at: string;
+  finished_at: string | null;
+  status: string;
+  note: string | null;
+};
+
+export type AutopilotDecision = {
+  id: number;
+  cycle_id: string;
+  ts: string;
+  symbol: string;
+  asset_class: string | null;
+  action: string;
+  side: string | null;
+  confidence: number | null;
+  entry: number | null;
+  stop: number | null;
+  target: number | null;
+  quantity: number | null;
+  risk_approved: number;
+  risk_reason: string | null;
+  order_id: string | null;
+  filled: number;
+  adaptive_bias: number;
+  note: string | null;
+};
+
+export type AutopilotSymbolPerformance = {
+  symbol: string;
+  sample_size: number;
+  win_rate: number;
+  expectancy: number;
+  equity_delta: number;
+  deprioritized: boolean;
+};
