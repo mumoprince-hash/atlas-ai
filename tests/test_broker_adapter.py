@@ -313,7 +313,7 @@ def test_coinbase_signing_sends_headers():
 # Task 20: broker status endpoint (honest availability)
 # ---------------------------------------------------------------------------
 def test_broker_status_endpoint_unconfigured(monkeypatch):
-    for var in (*KRAKEN_ENV, *COINBASE_ENV):
+    for var in (*KRAKEN_ENV, *COINBASE_ENV, "WHOP_API_KEY"):
         monkeypatch.delenv(var, raising=False)
     reset_default_registry()
     client = TestClient(app)
@@ -322,12 +322,12 @@ def test_broker_status_endpoint_unconfigured(monkeypatch):
     data = resp.json()
     assert data["sandbox_broker"] == "unconfigured"
     names = {b["name"] for b in data["brokers"]}
-    assert names == {"kraken_demo", "coinbase_sandbox"}
+    assert names == {"kraken_demo", "coinbase_sandbox", "whop"}
     assert all(b["available"] is False for b in data["brokers"])
 
 
 def test_elite_status_backward_compat_broker_unconfigured(monkeypatch):
-    for var in (*KRAKEN_ENV, *COINBASE_ENV):
+    for var in (*KRAKEN_ENV, *COINBASE_ENV, "WHOP_API_KEY"):
         monkeypatch.delenv(var, raising=False)
     reset_default_registry()
     client = TestClient(app)

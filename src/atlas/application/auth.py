@@ -49,7 +49,11 @@ def supabase_auth_enabled() -> bool:
     return bool(_supabase_url() and _supabase_anon_key())
 
 
-PUBLIC_PATHS = {"/", "/health", "/docs", "/openapi.json", "/redoc", "/favicon.ico"}
+PUBLIC_PATHS = {
+    "/", "/health", "/docs", "/openapi.json", "/redoc", "/favicon.ico",
+    # Whop market discovery and API status are public before signup.
+    "/whop/config", "/whop/markets",
+}
 
 
 async def get_current_user(

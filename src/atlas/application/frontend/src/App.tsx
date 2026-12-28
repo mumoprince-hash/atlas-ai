@@ -56,6 +56,7 @@ function AppShell() {
                     <Route path="/portfolio" element={<PortfolioPage />} />
                     <Route path="/risk" element={<RiskCommandPage />} />
                     <Route path="/trade" element={<TradeDeskPage />} />
+                    <Route path="/whop" element={<Navigate to="/trade" replace />} />
                     <Route path="/ideas" element={<TradeIdeasPage />} />
                     <Route path="/backtest" element={<BacktestPage />} />
                     <Route path="/track-record" element={<TrackRecordPage />} />

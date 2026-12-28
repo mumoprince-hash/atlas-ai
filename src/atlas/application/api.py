@@ -66,6 +66,7 @@ from atlas.market_data.providers.forex import ForexProvider
 from atlas.market_data.providers.registry import ProviderRegistry
 from atlas.market_data.storage import InMemoryCandleStore
 from atlas.market_data.watchlist_store import WatchlistStore
+from atlas.markets.yahoo import YahooAdapter
 
 # M4.5 market data quality imports
 from atlas.orchestration.service import OrchestratorService
@@ -128,7 +129,14 @@ class AppState:
         self.provider_registry.register(self.coinbase_adapter, name="coinbase")
         self.provider_registry.register(self.forex_adapter, name="frankfurter")
         self.market_data = MarketDataService(
-            adapters={"coinbase": self.coinbase_adapter, "frankfurter": self.forex_adapter}
+            adapters={
+                "coinbase": self.coinbase_adapter,
+                "frankfurter": self.forex_adapter,
+                "yahoo": YahooAdapter(
+                    timeout=float(os.environ.get("ATLAS_HTTP_TIMEOUT", "20")),
+                    retries=int(os.environ.get("ATLAS_HTTP_RETRIES", "2")),
+                ),
+            }
         )
         self.intelligence = IntelligenceOrchestrator()
         self.watchdog = Watchdog(orchestration_service=None)
@@ -246,6 +254,16 @@ app = FastAPI(
 from atlas.application.elite_routes import router as elite_router
 
 app.include_router(elite_router)
+
+# Whop trading router (subaccounts, deposits, markets, orders, cancellations)
+from atlas.application.whop_routes import router as whop_router
+
+app.include_router(whop_router)
+
+# Whop venue integration with the existing broker/execution layer
+from atlas.application.whop_broker_routes import router as whop_broker_router
+
+app.include_router(whop_broker_router)
 
 _default_cors_origins = ["http://127.0.0.1:5173", "http://localhost:5173"]
 _extra_cors_origins = [

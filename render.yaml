@@ -51,3 +51,11 @@ services:
         sync: false
       - key: ATLAS_KRAKEN_API_SECRET
         sync: false
+      # Whop trading integration: set WHOP_ENVIRONMENT=sandbox while testing,
+      # then switch to production with a production Account API key only at launch.
+      - key: WHOP_ENVIRONMENT
+        sync: false
+      - key: WHOP_API_KEY
+        sync: false
+      - key: WHOP_PLATFORM_ACCOUNT_ID
+        value: biz_yhCrVqSIAbqneG

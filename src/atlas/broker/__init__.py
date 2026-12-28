@@ -52,6 +52,7 @@ from .routing import (
     reset_default_registry,
     submit_through_riskgate,
 )
+from .whop_adapter import WhopBrokerAdapter
 
 __all__ = [
     "BrokerAdapter",
@@ -77,6 +78,7 @@ __all__ = [
     "KrakenDemoAdapter",
     "ReconciliationReport",
     "SandboxSubmitResult",
+    "WhopBrokerAdapter",
     "broker_status",
     "coinbase_config_from_env",
     "default_registry",

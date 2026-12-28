@@ -45,6 +45,40 @@ Backtest costs default to 1 bps fee + 1 bps spread + 1 bps slippage and can be
 changed with `--fee-bps`, `--spread-bps` and `--slippage-bps`. Sizing, stops and
 the `--risk` fraction are configurable; run `atlas backtest --help`.
 
+## Whop-powered live trading
+
+Whop is integrated into the existing ATLAS platform as a first-class broker
+venue — not a separate page. It supplies the capabilities the platform did not
+have yet: real subaccounts (created on signup), hosted deposits, live market
+discovery, order execution/cancellation, and real equity/positions. Whop orders
+run through the same RiskGate and broker layer as paper/sandbox orders.
+
+Add to the server `.env` (see `.env.example`):
+
+```dotenv
+WHOP_ENVIRONMENT=sandbox   # sandbox for testing; production for live trading
+WHOP_API_KEY=...           # Account API key from the matching Whop dashboard
+WHOP_PLATFORM_ACCOUNT_ID=biz_yhCrVqSIAbqneG
+WHOP_API_VERSION_DATE=2026-12-23
+```
+
+- Get a sandbox key at https://sandbox.whop.com/dashboard/developer and a
+  production key at https://whop.com/dashboard/developer. Keys and accounts are
+  not shared between environments; sandbox uses test funds only.
+- Where to use it in the app:
+  - **Portfolio** — Whop subaccount equity, withdrawable balance, margin,
+    hosted deposit link, and live positions.
+  - **Trade Desk** — switch the venue selector to **Whop** to pick a market,
+    set notional/leverage, submit RiskGate-approved orders, and cancel them.
+  - **Execution Monitor** — toggle to **Whop** for live trade status/history
+    and cancellations.
+  - **Settings** — Whop environment/status and fee configuration guidance.
+  - **Sign up** — a Whop subaccount is created automatically for the user.
+- The API key never leaves the server. Each user is mapped to their own Whop
+  subaccount (`data/whop/accounts.db`), and every trade and cancel request
+  carries an `Idempotency-Key`.
+- Set my fees in my Whop dashboard on the Subaccounts page, under Fees.
+
 ## Included
 - Shared candle, signal and trade-proposal models
 - EMA crossover educational baseline

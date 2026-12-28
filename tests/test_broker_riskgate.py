@@ -187,7 +187,7 @@ def test_broker_rejection_surfaces_after_risk_approved():
 # Task 20: /elite/broker/orders endpoint
 # ---------------------------------------------------------------------------
 def test_orders_endpoint_rejects_when_no_broker_configured(monkeypatch):
-    for var in (*KRAKEN_ENV, *COINBASE_ENV):
+    for var in (*KRAKEN_ENV, *COINBASE_ENV, "WHOP_API_KEY"):
         monkeypatch.delenv(var, raising=False)
     reset_default_registry()
     client = TestClient(app)

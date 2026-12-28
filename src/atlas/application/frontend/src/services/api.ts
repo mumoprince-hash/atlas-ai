@@ -35,17 +35,77 @@ function defaultApiBase(): string {
 
 const API_BASE = defaultApiBase();
 
+// Stable owner key for auth-disabled mode. AuthContext pins this to the
+// signed-in user's ID so every registered user gets their own Whop subaccount.
+const WHOP_OWNER_STORAGE_KEY = "atlas_whop_owner";
+const USER_EMAIL_STORAGE_KEY = "atlas_user_email";
+const USER_TITLE_STORAGE_KEY = "atlas_user_title";
+
+export function whopOwnerKey(): string {
+  try {
+    const stored = window.localStorage.getItem(WHOP_OWNER_STORAGE_KEY);
+    if (stored) return stored;
+    const generated =
+      typeof crypto !== "undefined" && typeof crypto.randomUUID === "function"
+        ? crypto.randomUUID()
+        : `atlas_${Date.now()}_${Math.random().toString(36).slice(2)}`;
+    window.localStorage.setItem(WHOP_OWNER_STORAGE_KEY, generated);
+    return generated;
+  } catch {
+    return "atlas_local_owner";
+  }
+}
+
+export function setWhopOwnerKey(key: string): void {
+  try {
+    window.localStorage.setItem(WHOP_OWNER_STORAGE_KEY, key);
+  } catch {
+    // Ignore storage errors (private browsing, etc.)
+  }
+}
+
+/** Remember the signed-in user's email/title so Whop provisioning can use it. */
+export function rememberUserEmail(email?: string | null, title?: string | null): void {
+  try {
+    if (email) window.localStorage.setItem(USER_EMAIL_STORAGE_KEY, email.trim().toLowerCase());
+    else window.localStorage.removeItem(USER_EMAIL_STORAGE_KEY);
+    if (title) window.localStorage.setItem(USER_TITLE_STORAGE_KEY, title.trim().slice(0, 120));
+    else window.localStorage.removeItem(USER_TITLE_STORAGE_KEY);
+  } catch {
+    // Ignore storage errors (private browsing, etc.)
+  }
+}
+
+export function getUserEmail(): string | null {
+  try {
+    return window.localStorage.getItem(USER_EMAIL_STORAGE_KEY);
+  } catch {
+    return null;
+  }
+}
+
+export function getUserTitle(): string | null {
+  try {
+    return window.localStorage.getItem(USER_TITLE_STORAGE_KEY);
+  } catch {
+    return null;
+  }
+}
+
 async function getAuthHeaders(): Promise<Record<string, string>> {
+  const headers: Record<string, string> = { "X-Whop-Owner": whopOwnerKey() };
+  const email = getUserEmail();
+  const title = getUserTitle();
+  if (email) headers["X-Whop-Email"] = email;
+  if (title) headers["X-Whop-Title"] = title;
   try {
     const { data } = await supabase.auth.getSession();
     const token = data.session?.access_token;
-    if (token) {
-      return { Authorization: `Bearer ${token}` };
-    }
+    if (token) headers.Authorization = `Bearer ${token}`;
   } catch {
-    // If auth isn't configured or session lookup fails, fall back to unauthenticated requests.
+    // If auth isn't configured or session lookup fails, owner/email headers suffice.
   }
-  return {};
+  return headers;
 }
 
 async function apiRequest<T>(
@@ -735,13 +795,42 @@ export const api = {
     apiRequest<{
       paper_trading: string;
       sandbox_broker: string;
+      whop_broker?: string;
+      whop_environment?: "sandbox" | "production" | null;
       brokers: Array<{ name: string; available: boolean; reason: string | null; base_url: string | null }>;
     }>("/elite/broker/status"),
+
+  getWhopBrokerAccount: () =>
+    apiRequest<WhopBrokerAccount>("/elite/broker/account"),
+
+  getWhopBrokerOrders: (params: { status?: string; first?: number } = {}) => {
+    const qs = new URLSearchParams();
+    if (params.status) qs.set("status", params.status);
+    if (params.first !== undefined) qs.set("first", String(params.first));
+    return apiRequest<{ venue: string; has_account: boolean; account_id: string | null; count: number; data: WhopTrade[] }>(
+      `/elite/broker/orders${qs.toString() ? `?${qs.toString()}` : ""}`
+    );
+  },
+
+  cancelWhopBrokerOrder: (tradeId: string, idempotencyKey: string) =>
+    apiRequest<{ trade: WhopTrade; idempotency_key: string }>(
+      `/elite/broker/orders/${encodeURIComponent(tradeId)}/cancel`,
+      { method: "POST", body: "{}", headers: { "Idempotency-Key": idempotencyKey } }
+    ),
+
+  createWhopBrokerFunding: (payload: { amount?: number; currency?: "usd" | "cad" | "mxn" }, idempotencyKey: string) =>
+    apiRequest<WhopDepositResponse>("/elite/broker/funding", {
+      method: "POST",
+      body: JSON.stringify(payload),
+      headers: { "Idempotency-Key": idempotencyKey },
+    }),
 
   submitBrokerOrder: (payload: {
     account_id: string;
     broker?: string;
+    venue?: string;
     symbol: string;
+    market?: string;
     side: string;
     order_type?: string;
     quantity: number;
@@ -750,6 +839,15 @@ export const api = {
     stop_loss_price?: number;
     reference_price?: number;
     client_order_id?: string;
+    // Whop venue fields
+    instrument_type?: "perpetual" | "spot";
+    size?: string | number;
+    notional?: string | number;
+    leverage?: number;
+    reduce_only?: boolean;
+    trigger_price?: string | number;
+    slippage_bps?: number;
+    idempotency_key?: string;
   }) =>
     apiRequest<{
       submitted: boolean;
@@ -760,12 +858,57 @@ export const api = {
       risk_reason: string | null;
       order: {
         id: string; symbol: string; side: string; order_type: string; quantity: number;
-        filled_quantity: number; status: string; limit_price: number | null;
+        filled_quantity?: number; status: string; limit_price: number | null;
         stop_price: number | null; created_at: string;
       } | null;
+      trade?: WhopTrade | null;
+      idempotency_key?: string;
+      account_id?: string | null;
     }>("/elite/broker/orders", {
       method: "POST",
       body: JSON.stringify(payload),
+      headers: payload.idempotency_key ? { "Idempotency-Key": payload.idempotency_key } : {},
+    }),
+
+  aiWhopTrade: (payload: {
+    confirm: boolean;
+    market?: string;
+    side?: "buy" | "sell";
+    notional?: number;
+    leverage?: number;
+    min_confidence?: number;
+    idempotency_key?: string;
+  }) =>
+    apiRequest<{
+      submitted: boolean;
+      reason: string;
+      risk_approved: boolean;
+      max_allowed_loss: number;
+      broker: string | null;
+      risk_reason: string | null;
+      order: Record<string, unknown> | null;
+      trade?: WhopTrade | null;
+      idempotency_key?: string;
+      account_id?: string | null;
+      decision: {
+        symbol?: string;
+        side?: string;
+        confidence?: number;
+        entry?: number;
+        stop?: number;
+        target?: number;
+        notional?: number;
+        leverage?: number;
+        reasons?: string[];
+        model?: string;
+        generated_at?: string;
+        live?: boolean;
+        min_confidence?: number;
+      } | null;
+    }>("/elite/broker/ai-order", {
+      method: "POST",
+      body: JSON.stringify(payload),
+      headers: payload.idempotency_key ? { "Idempotency-Key": payload.idempotency_key } : {},
     }),
 
   // ----------------------------------------------------------------------
@@ -1383,4 +1526,214 @@ export type AutopilotSymbolPerformance = {
   expectancy: number;
   equity_delta: number;
   deprioritized: boolean;
+};
+
+/* ------------------------------------------------------------------ */
+/* Whop trading API (server-side Whop credentials only)                 */
+/* ------------------------------------------------------------------ */
+export type WhopMoney = {
+  amount: string;
+  currency: string;
+  decimals?: number;
+  display_decimals?: number;
+};
+
+export type WhopMarket = {
+  id: string;
+  instrument_type: "perpetual" | "spot";
+  max_leverage: number | null;
+  size_decimals: number;
+  price: WhopMoney | null;
+  change_24h_percentage: number | null;
+  logo_url: string | null;
+  volume_24h: WhopMoney | null;
+};
+
+export type WhopTrade = {
+  id: string;
+  account_id: string | null;
+  type: "order" | "close" | "deposit" | "withdraw";
+  status: "pending" | "processing" | "in_review" | "completed" | "cancelled" | "canceled" | "failed";
+  status_detail?: string | null;
+  step?: string | null;
+  instrument_type?: "perpetual" | "spot" | null;
+  market?: string | null;
+  side?: "buy" | "sell" | null;
+  order_type?: string | null;
+  size?: string | null;
+  notional?: string | null;
+  price?: string | null;
+  leverage?: number | null;
+  average_price?: string | null;
+  amount?: string | null;
+  error?: string | null;
+  funds_location?: string | null;
+  created_at: string;
+  completed_at?: string | null;
+};
+
+export type WhopPageInfo = {
+  has_next_page?: boolean;
+  has_previous_page?: boolean;
+  start_cursor?: string | null;
+  end_cursor?: string | null;
+};
+
+export type WhopDepositResponse = {
+  account_id?: string | null;
+  amount?: string | null;
+  hosted_url?: string | null;
+  methods?: Record<string, any>;
+};
+
+export type WhopConfig = {
+  environment: "sandbox" | "production";
+  api_version_date: string;
+  api_base_url: string;
+  platform_account_id: string;
+  api_key_configured: boolean;
+};
+
+export type WhopSignupResponse = {
+  owner_key: string;
+  external_id: string;
+  account: Record<string, any>;
+  summary?: WhopAccountSummary;
+  created: boolean;
+};
+
+export type WhopAccountSummary = {
+  account_id?: string | null;
+  email?: string | null;
+  title?: string | null;
+  equity: number | null;
+  wallet_balance?: number | null;
+  withdrawable: number | null;
+  margin_used: number | null;
+  position_notional: number | null;
+  depositable: number | null;
+  positions: Array<{
+    position_id?: string | null;
+    symbol?: string | null;
+    side?: string | null;
+    quantity?: string | null;
+    entry_price?: number | null;
+    position_value?: number | null;
+    unrealized_pnl?: number | null;
+  }>;
+  spot_holdings: any[];
+  trading_provider?: string | null;
+  wallet_id?: string | null;
+  capabilities?: Record<string, string>;
+  required_actions?: Array<{ action?: string; status?: string; title?: string; cta?: string }>;
+};
+
+export type WhopReadiness = {
+  has_account: boolean;
+  equity: number;
+  funded: boolean;
+  verification_required: boolean;
+  verification_url: string | null;
+  ready_to_trade: boolean;
+  steps: Array<{ key: string; label: string; done: boolean; cta?: string | null }>;
+};
+
+export type WhopBrokerAccount = {
+  venue: "whop";
+  configured: boolean;
+  environment: "sandbox" | "production";
+  api_version_date: string;
+  api_base_url: string;
+  platform_account_id: string;
+  has_account: boolean;
+  account_id?: string | null;
+  summary?: WhopAccountSummary | null;
+  fees?: Record<string, any> | null;
+  readiness?: WhopReadiness | null;
+  provision_error?: string | null;
+};
+
+export function newIdempotencyKey(prefix = "atlas"): string {
+  const rand =
+    typeof crypto !== "undefined" && typeof crypto.randomUUID === "function"
+      ? crypto.randomUUID()
+      : `${Date.now()}_${Math.random().toString(36).slice(2)}`;
+  return `${prefix}_${rand}`;
+}
+
+async function whopRequest<T>(
+  path: string,
+  options: RequestInit = {},
+  idempotencyKey?: string
+): Promise<T> {
+  const authHeaders = await getAuthHeaders();
+  const owner = whopOwnerKey();
+  const headers: Record<string, string> = {
+    "Content-Type": "application/json",
+    ...authHeaders,
+    ...(owner ? { "X-Whop-Owner": owner } : {}),
+    ...(idempotencyKey ? { "Idempotency-Key": idempotencyKey } : {}),
+    ...(options.headers as Record<string, string> | undefined),
+  };
+  const response = await fetch(`${API_BASE}/whop${path}`, { ...options, headers });
+  if (!response.ok) {
+    const text = await response.text().catch(() => "");
+    let message = `Whop request failed ${response.status}`;
+    try {
+      const parsed = JSON.parse(text);
+      const detail = parsed?.detail;
+      if (typeof detail === "string") message = detail;
+      else if (Array.isArray(detail)) message = detail.map((d: any) => d?.msg || "invalid input").join("; ");
+    } catch {
+      if (text) message = text.slice(0, 400);
+    }
+    throw new Error(message);
+  }
+  return response.json() as Promise<T>;
+}
+
+export const whopApi = {
+  getConfig: () => whopRequest<WhopConfig>("/config"),
+  signup: (body: { email?: string; title?: string } = {}) =>
+    whopRequest<WhopSignupResponse>("/signup", { method: "POST", body: JSON.stringify(body) }),
+  getAccount: () => whopRequest<{ owner_key: string; account_id: string; account: Record<string, any>; summary?: WhopAccountSummary }>("/account"),
+  getFees: () => whopRequest<Record<string, any>>("/account/fees"),
+  createDeposit: (body: { amount?: number; currency?: "usd" | "cad" | "mxn" }, idempotencyKey?: string) =>
+    whopRequest<WhopDepositResponse>("/deposits", { method: "POST", body: JSON.stringify(body) }, idempotencyKey),
+  listMarkets: (params: {
+    instrument_type?: "perpetual" | "spot";
+    first?: number;
+    after?: string;
+    q?: string;
+  } = {}) => {
+    const qs = new URLSearchParams();
+    Object.entries(params).forEach(([k, v]) => {
+      if (v !== undefined && v !== null && v !== "") qs.set(k, String(v));
+    });
+    return whopRequest<{ data: WhopMarket[]; page_info?: WhopPageInfo }>(
+      `/markets${qs.toString() ? `?${qs.toString()}` : ""}`
+    );
+  },
+  createTrade: (body: Record<string, any>, idempotencyKey?: string) =>
+    whopRequest<{ trade: WhopTrade; idempotency_key: string }>(
+      "/trades",
+      { method: "POST", body: JSON.stringify(body) },
+      idempotencyKey
+    ),
+  listTrades: (params: { status?: string; first?: number; after?: string } = {}) => {
+    const qs = new URLSearchParams();
+    Object.entries(params).forEach(([k, v]) => {
+      if (v !== undefined && v !== null && v !== "") qs.set(k, String(v));
+    });
+    return whopRequest<{ data: WhopTrade[]; page_info?: WhopPageInfo }>(
+      `/trades${qs.toString() ? `?${qs.toString()}` : ""}`
+    );
+  },
+  getTrade: (tradeId: string) => whopRequest<WhopTrade>(`/trades/${encodeURIComponent(tradeId)}`),
+  cancelTrade: (tradeId: string, idempotencyKey?: string) =>
+    whopRequest<{ trade: WhopTrade; idempotency_key: string }>(
+      `/trades/${encodeURIComponent(tradeId)}/cancel`,
+      { method: "POST", body: "{}" },
+      idempotencyKey
+    ),
 };

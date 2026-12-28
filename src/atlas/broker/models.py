@@ -100,3 +100,12 @@ class BrokerOrderRequest:
     limit_price: float | None = None
     stop_price: float | None = None
     client_order_id: str | None = None
+    # Venue-specific fields used by the Whop adapter without affecting other brokers.
+    account_id: str | None = None
+    instrument_type: str | None = None
+    market: str | None = None
+    notional: float | str | None = None
+    size: float | str | None = None
+    leverage: int | None = None
+    reduce_only: bool | None = None
+    idempotency_key: str | None = None

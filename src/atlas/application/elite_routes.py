@@ -23,24 +23,26 @@ import threading
 from datetime import UTC, datetime
 from typing import Any
 
-from fastapi import APIRouter, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.responses import Response, StreamingResponse
 from pydantic import BaseModel, Field
 
-from atlas.intelligence.elite_indicators import compute_indicator, list_indicators
-from atlas.intelligence.llm import default_provider
-from atlas.intelligence.strategy_agent import StrategyAgent
+from atlas.application.auth import AuthenticatedUser, get_current_user
 from atlas.broker import (
     broker_status,
     default_registry,
     submit_through_riskgate,
 )
 from atlas.broker.models import BrokerOrderRequest
+from atlas.intelligence.elite_indicators import compute_indicator, list_indicators
+from atlas.intelligence.llm import default_provider
+from atlas.intelligence.strategy_agent import StrategyAgent
 from atlas.market_data import news as news_mod
 from atlas.markets import screener as screener_mod
 from atlas.paper import analytics as paper_analytics
 
 router = APIRouter(prefix="/elite", tags=["elite-parity"])
+CurrentUserDep = Depends(get_current_user)
 
 
 # ---------------------------------------------------------------------------
@@ -240,17 +242,28 @@ def agent_stream(body: AgentRequest) -> StreamingResponse:
 # Broker (G4): status + sandbox order routing through RiskGate
 # ---------------------------------------------------------------------------
 class SandboxOrderRequest(BaseModel):
-    account_id: str
+    account_id: str = ""
     broker: str | None = None
+    venue: str | None = None
     symbol: str
+    market: str | None = None
     side: str
     order_type: str = "market"
-    quantity: float
+    quantity: float = 0.0
     entry_price: float | None = None
     limit_price: float | None = None
     stop_loss_price: float | None = None
     reference_price: float | None = None
     client_order_id: str | None = None
+    # Whop venue fields (used when broker/venue == "whop")
+    instrument_type: str = "perpetual"
+    size: str | float | None = None
+    notional: str | float | None = None
+    leverage: int = 1
+    reduce_only: bool | None = None
+    trigger_price: str | float | None = None
+    slippage_bps: int | None = None
+    idempotency_key: str | None = None
 
 
 def _serialize_order(order) -> dict | None:
@@ -288,18 +301,52 @@ def broker_status_endpoint() -> dict:
 
 
 @router.post("/broker/orders")
-def broker_submit_order(body: SandboxOrderRequest) -> dict:
+async def broker_submit_order(
+    body: SandboxOrderRequest,
+    request: Request,
+    user: AuthenticatedUser | None = CurrentUserDep,
+) -> dict:
     from datetime import UTC, datetime
 
     from atlas.application.api import app_state
+    from atlas.application.whop_broker_routes import (
+        WhopVenueOrderRequest,
+        submit_whop_broker_order,
+    )
     from atlas.models import Side, TradeProposal
     from atlas.risk import RiskConfig, RiskGate
 
+    if (body.broker or body.venue or "").strip().lower() == "whop":
+        venue_body = WhopVenueOrderRequest(
+            broker="whop",
+            venue="whop",
+            account_id=body.account_id,
+            symbol=body.symbol,
+            market=body.market,
+            instrument_type=body.instrument_type if body.instrument_type in ("perpetual", "spot") else "perpetual",
+            side=body.side if body.side in ("buy", "sell") else "buy",
+            order_type=body.order_type if body.order_type in ("market", "limit", "stop_loss", "take_profit") else "market",
+            quantity=body.quantity,
+            size=body.size,
+            notional=body.notional,
+            leverage=body.leverage,
+            reduce_only=body.reduce_only,
+            limit_price=body.limit_price,
+            trigger_price=body.trigger_price,
+            reference_price=body.reference_price or body.entry_price,
+            stop_loss_price=body.stop_loss_price,
+            slippage_bps=body.slippage_bps,
+            client_order_id=body.client_order_id,
+            idempotency_key=body.idempotency_key,
+        )
+        return await submit_whop_broker_order(venue_body, request, user)
+
     registry = default_registry()
-    adapter = (
-        registry.get(body.broker) if body.broker else registry.first_available()
-    )
-    if adapter is None or not adapter.available():
+    # Demo/sandbox orders never default to the live Whop venue; Whop requires
+    # explicit selection and goes through submit_whop_broker_order above.
+    requested = (body.broker or "").strip().lower()
+    adapter = registry.get(requested) if requested else registry.first_available_sandbox()
+    if adapter is None or adapter.name == "whop" or not adapter.available():
         return {
             "submitted": False,
             "reason": "no sandbox broker configured (set the provider env contract)",
@@ -357,6 +404,8 @@ def broker_submit_order(body: SandboxOrderRequest) -> dict:
         stop_price=body.stop_loss_price,
         client_order_id=body.client_order_id,
     )
+    from atlas.broker.local_demo import LocalDemoBrokerAdapter
+
     try:
         result = submit_through_riskgate(
             adapter,
@@ -366,15 +415,25 @@ def broker_submit_order(body: SandboxOrderRequest) -> dict:
             current_equity=equity,
         )
     except Exception as exc:  # noqa: BLE001 - broker transport failure is a result, not a crash
-        return {
-            "submitted": False,
-            "reason": f"{adapter.name} transport error: {type(exc).__name__}: {exc}"[:300],
-            "risk_approved": True,
-            "max_allowed_loss": 0.0,
-            "broker": adapter.name,
-            "risk_reason": None,
-            "order": None,
-        }
+        transport_error = f"{adapter.name} transport error: {type(exc).__name__}: {exc}"[:300]
+        result = None
+    else:
+        transport_error = result.reason if not result.submitted and "transport error" in result.reason else None
+
+    if transport_error is not None:
+        # External demo venue unreachable: keep demo trading usable with an
+        # explicitly labeled local simulation (still RiskGate-approved above).
+        fallback = submit_through_riskgate(
+            LocalDemoBrokerAdapter(),
+            request,
+            proposal,
+            RiskGate(RiskConfig()),
+            current_equity=equity,
+        )
+        payload = _serialize_result(fallback)
+        payload["reason"] = f"local demo fill ({adapter.name} unreachable: {transport_error})"[:400]
+        payload["fallback_broker"] = "atlas_demo"
+        return payload
     return _serialize_result(result)
 
 

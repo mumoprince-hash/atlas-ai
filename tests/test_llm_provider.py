@@ -158,6 +158,7 @@ def test_status_endpoint_honest(monkeypatch):
         "ATLAS_COINBASE_SANDBOX_BASE_URL",
     ):
         monkeypatch.delenv(_broker_var, raising=False)
+    monkeypatch.delenv("WHOP_API_KEY", raising=False)
     provmod._reset_default_provider()
     reset_default_registry()
     try:

@@ -29,6 +29,7 @@ from .base import (
 from .coinbase_sandbox import CoinbaseSandboxAdapter
 from .kraken_demo import KrakenDemoAdapter
 from .models import BrokerOrder, BrokerOrderRequest
+from .whop_adapter import WhopBrokerAdapter
 
 
 @dataclass(frozen=True)
@@ -72,13 +73,24 @@ class BrokerRegistry:
                 return adapter
         return None
 
+    def first_available_sandbox(self) -> BrokerAdapter | None:
+        """First available demo/sandbox venue; never the live Whop venue."""
+        for adapter in self._adapters:
+            if adapter.name != "whop" and adapter.available():
+                return adapter
+        return None
+
     def any_available(self) -> bool:
         return any(adapter.available() for adapter in self._adapters)
 
     def status(self) -> dict:
+        whop = self.get("whop")
+        whop_available = bool(whop and whop.available())
         return {
             "paper_trading": "available",
-            "sandbox_broker": "available" if self.any_available() else "unconfigured",
+            "sandbox_broker": "available" if self.first_available_sandbox() else "unconfigured",
+            "whop_broker": "available" if whop_available else "unconfigured",
+            "whop_environment": whop.environment if whop else None,
             "brokers": [
                 {
                     "name": a.name,
@@ -100,6 +112,7 @@ def default_registry(*, http_fn: Any = None) -> BrokerRegistry:
     if _registry is None:
         _registry = BrokerRegistry(
             [
+                WhopBrokerAdapter.from_env(http_fn=http_fn),
                 KrakenDemoAdapter.from_env(http_fn=http_fn),
                 CoinbaseSandboxAdapter.from_env(http_fn=http_fn),
             ]

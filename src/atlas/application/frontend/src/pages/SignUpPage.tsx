@@ -24,10 +24,6 @@ export function SignUpPage() {
     setError(null);
     setSuccess(null);
 
-    if (!configured) {
-      setError("Supabase is not configured. Set VITE_SUPABASE_URL and VITE_SUPABASE_ANON_KEY.");
-      return;
-    }
     if (password.length < 6) {
       setError("Password must be at least 6 characters long.");
       return;
@@ -74,7 +70,7 @@ export function SignUpPage() {
           {!configured && (
             <div className="mb-4 flex items-start gap-3 rounded-xl border border-amber-500/20 bg-amber-500/[0.06] px-3 py-3 text-sm text-amber-200">
               <AlertCircle size={16} className="mt-0.5 shrink-0" />
-              <span>Supabase is not configured. Add <span className="mono">VITE_SUPABASE_URL</span> and <span className="mono">VITE_SUPABASE_ANON_KEY</span> to continue.</span>
+              <span>Local account mode (Supabase not configured). Your account and Whop trading subaccount are saved on this device.</span>
             </div>
           )}
 
@@ -182,7 +178,7 @@ export function SignUpPage() {
 
         <div className="mt-6 flex items-center justify-center gap-2 text-xs text-muted-foreground">
           <Activity size={13} className="text-emerald-400" />
-          <span>Secured by Supabase authentication</span>
+          <span>{configured ? "Secured by Supabase authentication" : "Local account mode · Whop-powered live trading"}</span>
         </div>
       </div>
     </div>

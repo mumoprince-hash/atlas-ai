@@ -1,11 +1,25 @@
 // ATLAS Application - Settings Page
-import { Panel, PanelHeader, Input, Label, PageHeader, Badge } from "../components/ui";
-import { Shield, Palette, Server } from "lucide-react";
+import { useEffect, useState } from "react";
+import { Link } from "react-router-dom";
+import { Panel, PanelHeader, Input, Label, PageHeader, Badge, Alert } from "../components/ui";
+import { api } from "../services/api";
+import type { WhopBrokerAccount } from "../services/api";
+import { Shield, Palette, Server, Wallet, ExternalLink } from "lucide-react";
 
 export function SettingsPage() {
+  const [whop, setWhop] = useState<WhopBrokerAccount | null>(null);
+
+  useEffect(() => {
+    let active = true;
+    api.getWhopBrokerAccount()
+      .then((res) => { if (active) setWhop(res); })
+      .catch(() => { if (active) setWhop(null); });
+    return () => { active = false; };
+  }, []);
+
   return (
     <div className="space-y-6">
-      <PageHeader eyebrow="System" title="Settings" description="Application preferences, environment configuration, and safety policy visibility." />
+      <PageHeader eyebrow="System" title="Settings" description="Application preferences, Whop broker configuration, and safety policy visibility." />
 
       <div className="grid grid-cols-1 gap-6 xl:grid-cols-2">
         <Panel>
@@ -39,15 +53,64 @@ export function SettingsPage() {
       </div>
 
       <Panel>
+        <PanelHeader>
+          <div className="flex items-center gap-2"><Wallet size={16} className="text-electric-blue" /><h3 className="text-base font-semibold text-foreground">Whop Trading Integration</h3></div>
+          <Badge variant={whop?.configured ? "success" : "outline"}>
+            {whop?.configured ? `${whop.environment} · ${whop.has_account ? "subaccount ready" : "no subaccount"}` : "WHOP_API_KEY not set"}
+          </Badge>
+        </PanelHeader>
+        <div className="space-y-4 text-sm text-foreground">
+          <p className="text-muted-foreground">
+            Whop powers the account, funding, market discovery, live execution, and position feeds inside ATLAS. The API key stays on the server; the browser never sees it. Every live order still goes through RiskGate and carries an Idempotency-Key.
+          </p>
+          {whop?.configured ? (
+            <>
+              <div className="grid grid-cols-1 gap-3 md:grid-cols-3">
+                <div className="rounded-xl border border-white/[0.06] bg-white/[0.02] p-3">
+                  <div className="text-[10px] uppercase tracking-[0.12em] text-muted-foreground">Environment</div>
+                  <div className="mt-1 mono text-sm">{whop.environment}</div>
+                </div>
+                <div className="rounded-xl border border-white/[0.06] bg-white/[0.02] p-3">
+                  <div className="text-[10px] uppercase tracking-[0.12em] text-muted-foreground">API version date</div>
+                  <div className="mt-1 mono text-sm">{whop.api_version_date}</div>
+                </div>
+                <div className="rounded-xl border border-white/[0.06] bg-white/[0.02] p-3">
+                  <div className="text-[10px] uppercase tracking-[0.12em] text-muted-foreground">Your subaccount</div>
+                  <div className="mt-1 mono text-sm">{whop.account_id || "Not created yet"}</div>
+                </div>
+              </div>
+              <Alert
+                title="Set your trading fees"
+                description="Set my fees in my Whop dashboard on the Subaccounts page, under Fees."
+              />
+              <div className="flex flex-wrap items-center gap-3">
+                <Link to="/portfolio" className="inline-flex items-center gap-1 text-xs text-electric-blue hover:underline">
+                  Manage funding & equity in Portfolio <ExternalLink size={11} />
+                </Link>
+                <Link to="/trade" className="inline-flex items-center gap-1 text-xs text-electric-blue hover:underline">
+                  Open Trade Desk <ExternalLink size={11} />
+                </Link>
+              </div>
+            </>
+          ) : (
+            <Alert
+              title="Connect your Whop key"
+              description="Add WHOP_API_KEY to the server .env (use WHOP_ENVIRONMENT=sandbox for testing), then restart ATLAS. Sandbox keys come from sandbox.whop.com/dashboard/developer; production keys from whop.com/dashboard/developer."
+            />
+          )}
+        </div>
+      </Panel>
+
+      <Panel>
         <PanelHeader><div className="flex items-center gap-2"><Shield size={16} className="text-electric-blue" /><h3 className="text-base font-semibold text-foreground">Safety & Permissions</h3></div><Badge variant="success">Enforced</Badge></PanelHeader>
         <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
           {[
-            "Paper trading only",
-            "No live broker connectivity",
-            "RiskGate independent and authoritative",
+            "Paper trading simulation available alongside live Whop venue",
+            "Server-side WHOP_API_KEY (never exposed to the browser)",
+            "RiskGate independent and authoritative for every venue",
+            "Idempotency-Key on every Whop order and cancellation",
             "No automatic model promotion",
             "No automatic risk-limit modification",
-            "Analytics are read-only",
           ].map((item) => (
             <div key={item} className="flex items-center gap-3 rounded-xl border border-white/[0.05] bg-white/[0.02] px-4 py-3 text-sm text-slate-200">
               <span className="h-1.5 w-1.5 rounded-full bg-emerald-400" />
