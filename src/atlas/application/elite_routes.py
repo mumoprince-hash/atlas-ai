@@ -245,7 +245,7 @@ class SandboxOrderRequest(BaseModel):
     account_id: str = ""
     broker: str | None = None
     venue: str | None = None
-    symbol: str
+    symbol: str = ""
     market: str | None = None
     side: str
     order_type: str = "market"
@@ -321,7 +321,7 @@ async def broker_submit_order(
             broker="whop",
             venue="whop",
             account_id=body.account_id,
-            symbol=body.symbol,
+            symbol=body.symbol or body.market or "",
             market=body.market,
             instrument_type=body.instrument_type if body.instrument_type in ("perpetual", "spot") else "perpetual",
             side=body.side if body.side in ("buy", "sell") else "buy",

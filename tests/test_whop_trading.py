@@ -437,6 +437,41 @@ def test_unified_broker_order_routes_to_whop_with_idempotency_key(
     assert trade_req["body"]["leverage"] == 2
 
 
+def test_unified_broker_whop_order_accepts_market_without_symbol(
+    client: TestClient, signed_up: dict[str, Any], whop_mock: WhopMock
+) -> None:
+    """The exact Whop order payload (market only, no symbol) routes cleanly."""
+    whop_mock.queue(200, _whop_account_with_trading())
+    whop_mock.queue(200, {"data": [{"id": "BTC", "price": {"amount": "100000", "decimals": 0}}]})
+    whop_mock.queue(201, {
+        "id": "trad_market_only",
+        "account_id": "biz_sub_123",
+        "status": "pending",
+        "market": "BTC",
+        "side": "buy",
+        "order_type": "market",
+        "notional": "50",
+        "leverage": 2,
+    })
+    res = client.post(
+        "/elite/broker/orders",
+        json={
+            "broker": "whop",
+            "market": "BTC",
+            "side": "buy",
+            "instrument_type": "perpetual",
+            "order_type": "market",
+            "notional": "50",
+            "leverage": 2,
+        },
+        headers={"X-Whop-Owner": "user_alpha"},
+    )
+    assert res.status_code == 200, res.text
+    assert res.json()["submitted"] is True
+    assert res.json()["trade"]["id"] == "trad_market_only"
+    assert whop_mock.last["body"]["market"] == "BTC"
+
+
 def test_unified_broker_risk_gate_blocks_whop_order_before_submission(
     client: TestClient, signed_up: dict[str, Any], whop_mock: WhopMock
 ) -> None:
